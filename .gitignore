@@ -1,0 +1,33 @@
+# Local sign-in and configuration
+.env*
+!.env.example
+credentials*.json
+token*.json
+client_secret*.json
+*.pem
+*.key
+.npmrc
+
+# Personal records and application data
+AGENT.md
+drafted_history.json
+*.pdf
+full stack roles/
+react native roles/
+tailored_resumes/
+*.db*
+*.sqlite*
+*.db-journal
+uploads/
+backups/
+
+# Dependencies, local builds and scratch files
+node_modules/
+.next/
+dist/
+coverage/
+tmp/
+output/
+*.log
+.DS_Store
+Thumbs.db
