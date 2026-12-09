@@ -21,6 +21,8 @@ Use a local Next.js app with TypeScript, Prisma and SQLite. Follow Jellykit’s 
 
 ## Journal
 
+- 2026-12-09 · Phase 1 UI polish. Added Light, Dark and System settings saved per browser, updated status cards and added a Three.js folder for empty views. The folder respects reduced motion and falls back to CSS without WebGL.
+
 - 2026-12-09 · Baseline CLI and roadmap pushed to main (`7418725`, `0b724b9`).
 - 2026-12-09 · Fixed stale resume-path assertions and started this tracker (`caffd24`).
 - 2026-12-09 · Built the Next.js dashboard and Prisma migration. Applied includes replied records. Awaiting reply filters for submitted records without a reply.

@@ -26,6 +26,9 @@ import {
   Aperture,
   SlidersHorizontal,
   Link2,
+  Sun,
+  Moon,
+  Monitor,
 } from "lucide-react";
 import {
   channels,
@@ -39,6 +42,86 @@ import {
 import { Details, Editor, Panel, Destination } from "./Detail";
 
 const methods = [FileText, Mail, MessageCircle, Link2];
+const themes = [
+  { name: "light", Icon: Sun },
+  { name: "dark", Icon: Moon },
+  { name: "system", Icon: Monitor },
+];
+
+function ThemePicker() {
+  const [theme, setTheme] = useState("system");
+  useEffect(() => {
+    setTheme(document.documentElement.style.colorScheme || "system");
+  }, []);
+
+  function choose(name: string) {
+    document.documentElement.style.colorScheme = name === "system" ? "" : name;
+    setTheme(name);
+    try {
+      localStorage.setItem("applyos-theme", name);
+    } catch {
+      // The current tab can still change themes when storage is disabled.
+    }
+  }
+
+  return (
+    <div className="themes" role="group" aria-label="Appearance">
+      {themes.map(({ name, Icon }) => (
+        <button
+          key={name}
+          title={
+            name === "system"
+              ? "Use system theme"
+              : name === "dark"
+                ? "Dark mode"
+                : "Light mode"
+          }
+          aria-pressed={theme === name}
+          onClick={() => choose(name)}
+        >
+          <Icon />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Folder() {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const target = canvas.current!;
+    const motion = matchMedia("(prefers-reduced-motion: reduce)");
+    let disposed = false;
+    let cleanup: (() => void) | undefined;
+    import("./folder")
+      .then(({ mountFolder }) => {
+        if (!disposed) cleanup = mountFolder(target, motion);
+      })
+      .catch(() => {
+        // Keep the illustrated fallback if the optional 3D scene fails.
+      });
+    return () => {
+      disposed = true;
+      cleanup?.();
+    };
+  }, []);
+  return (
+    <div className="mascot" aria-hidden="true">
+      <canvas ref={canvas} />
+      <div className="art">
+        <div className="paper">
+          <Check />
+        </div>
+        <div className="pocket">
+          <i />
+          <i />
+        </div>
+        <Sparkles />
+        <PartyPopper />
+      </div>
+    </div>
+  );
+}
 const views = ["Overview", "Queue", "Applications", "Archive"];
 const icons = [LayoutGrid, Inbox, Send, Archive];
 const cards = [
@@ -342,6 +425,7 @@ export default function Dashboard() {
             <span />
             {demo ? "Sample data" : "Local workspace"}
           </div>
+          <ThemePicker />
         </header>
         <section>
           {demo && (
@@ -466,17 +550,7 @@ export default function Dashboard() {
               </div>
             ) : !filtered.length ? (
               <div className="blank">
-                <div className="art" aria-hidden="true">
-                  <div className="paper">
-                    <Check />
-                  </div>
-                  <div className="pocket">
-                    <i />
-                    <i />
-                  </div>
-                  <Sparkles />
-                  <PartyPopper />
-                </div>
+                <Folder />
                 {search || filterCount ? (
                   <>
                     <h2>No matches</h2>
