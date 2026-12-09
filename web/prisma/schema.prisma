@@ -1,0 +1,34 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url = "file:./applyos.db"
+}
+
+model Opportunity {
+  id          String   @id
+  company     String
+  role        String
+  channel     String
+  destination String
+  source      String
+  post        String
+  deadline    String
+  status      String
+  archived    Boolean  @default(false)
+  version     Int      @default(1)
+  createdAt   DateTime @default(now())
+  events      Event[]
+}
+
+model Event {
+  id            Int         @id @default(autoincrement())
+  opportunityId String
+  opportunity   Opportunity @relation(fields: [opportunityId], references: [id])
+  label         String
+  createdAt     DateTime    @default(now())
+
+  @@index([opportunityId])
+}
