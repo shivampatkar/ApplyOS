@@ -2,14 +2,28 @@
 
 A personal workspace for turning LinkedIn hiring posts into applications and tracking what happens next.
 
-**Current milestone — CLI baseline.** The original Node.js tool searches posts through Playwright, extracts email addresses, selects or renders a resume and creates Gmail drafts for manual review. The dashboard is planned.
+**Current milestone — Phase 1 daily queue.** See [PROGRESS.md](PROGRESS.md) for the handoff, checks and upcoming work.
+
+## Run the dashboard
+
+From the repository root with Node.js 22.12+ and npm installed, run these commands in order.
+
+```sh
+npm --prefix web ci
+npm --prefix web run setup
+npm --prefix web run dev
+```
+
+Open http://127.0.0.1:3000. Choose **Try sample data** for a temporary workspace, or **Add opportunity** to save a real post. The local database is `web/prisma/applyos.db`. Back it up with the app stopped.
+
+Enter the role and destination manually. Open the role to edit, archive, mark applied or log a reply. The Applied count includes replies. Filter by Awaiting reply for unanswered applications. Email links use your default mail app.
 
 ## Build journal
 
 | Milestone | Outcome | Status |
 | --- | --- | --- |
 | Baseline | Preserve the existing CLI and document its limits | Captured |
-| 1 · Daily queue | Paste a post, open a form, confirm submission and see it after restart | Next |
+| 1 · Daily queue | Paste a post, open a form, confirm submission and see it after restart | Built |
 | 2 · Matching | Split posts into openings, route each one and catch reposts | Planned |
 | 3 · Preparation | Edit profile facts, generate a checked resume and preview messages | Planned |
 | 4 · Gmail and tracking | Create drafts, reconcile manual sends and classify replies | Planned |
@@ -24,7 +38,7 @@ Keep commits focused on one change. Update this table when a milestone passes it
 
 ### Checks and side effects
 
-- `node test_pipeline.js` runs offline. The baseline test expects `resumePath` while the generator returns `defaultResumePath`. Fix this in phase 1.
+- `node test_pipeline.js` runs offline and checks role classification, extraction, email content and baseline resume paths.
 - `node test_tailor_pipeline.js` launches a browser and writes a test PDF.
 - `npm run test-draft` creates a real Gmail draft. `npm start` runs the live browser and drafting workflow. Neither command is an offline test.
 
