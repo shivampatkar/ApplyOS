@@ -67,10 +67,10 @@ assert.ok(sentenceCountFS >= 3 && sentenceCountFS <= 5, 'FS body must be between
 console.log('✓ 3-5 Sentences rule verified!');
 
 // Check 4: Resume Selection
-assert.strictEqual(generatedRN.resumePath, CONFIG.resumes.reactNative);
-assert.strictEqual(generatedFS.resumePath, CONFIG.resumes.fullStack);
-assert.ok(fs.existsSync(generatedRN.resumePath), 'RN resume file must exist');
-assert.ok(fs.existsSync(generatedFS.resumePath), 'FS resume file must exist');
+assert.strictEqual(generatedRN.defaultResumePath, CONFIG.resumes.reactNative);
+assert.strictEqual(generatedFS.defaultResumePath, CONFIG.resumes.fullStack);
+assert.ok(fs.existsSync(generatedRN.defaultResumePath), 'RN resume file must exist');
+assert.ok(fs.existsSync(generatedFS.defaultResumePath), 'FS resume file must exist');
 console.log('✓ Resume path mapping and file existence verified!');
 
 console.log('\n========================================');
