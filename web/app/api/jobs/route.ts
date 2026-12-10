@@ -1,4 +1,5 @@
-import { PrismaClient, Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
+import { db, apiError, checkOrigin, isUuid } from "../../lib/db";
 import { duplicate } from "../../matching";
 import {
   empty,
@@ -8,11 +9,11 @@ import {
   type Fields,
 } from "../../model";
 
-const cache = globalThis as typeof globalThis & { db?: PrismaClient };
-const db = (cache.db ??= new PrismaClient());
-const include = { events: { orderBy: { id: "desc" as const } } };
-const error = (message: string, status = 400) =>
-  Response.json({ message }, { status });
+const include = {
+  events: { orderBy: { id: "desc" as const } },
+  revisions: { orderBy: { revisionNumber: "desc" as const } },
+};
+const error = apiError;
 
 export async function GET() {
   const jobs = await db.opportunity.findMany({
@@ -23,16 +24,14 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const origin = request.headers.get("origin");
-  if (origin && new URL(origin).host !== request.headers.get("host"))
-    return error("Invalid origin", 403);
+  const badOrigin = checkOrigin(request);
+  if (badOrigin) return badOrigin;
   if (!request.headers.get("content-type")?.startsWith("application/json"))
     return error("Expected JSON");
   const body = await request.json().catch(() => null);
   if (
     !body ||
-    typeof body.id !== "string" ||
-    !/^[a-f0-9-]{36}$/.test(body.id) ||
+    !isUuid(body.id) ||
     !Number.isSafeInteger(body.version) ||
     body.version < 0
   )
@@ -104,6 +103,25 @@ export async function POST(request: Request) {
       ? body.status
       : pendingStatus(fields);
     const archived = body.archived;
+
+    let appliedRevisionId: string | null | undefined = previous.appliedRevisionId;
+    if (status === "Applied" && previous.status !== "Applied") {
+      if (body.appliedRevisionId === null || body.appliedRevisionId === undefined || body.appliedRevisionId === "") {
+        appliedRevisionId = null;
+      } else if (isUuid(body.appliedRevisionId)) {
+        const rev = await db.preparationRevision.findFirst({
+          where: { id: body.appliedRevisionId, opportunityId: id },
+          select: { id: true },
+        });
+        if (!rev) return error("Selected resume revision was not found for this opening.", 400);
+        appliedRevisionId = rev.id;
+      } else {
+        return error("Invalid revision selection.");
+      }
+    } else if (!["Applied", "Replied"].includes(status)) {
+      appliedRevisionId = null;
+    }
+
     let label = "Edited details";
     if (previous.archived !== archived)
       label = archived ? "Archived" : "Restored";
@@ -115,6 +133,7 @@ export async function POST(request: Request) {
         ...fields,
         archived,
         status,
+        appliedRevisionId,
         version: { increment: 1 },
         events: { create: { label } },
       },
