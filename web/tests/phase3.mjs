@@ -360,3 +360,276 @@ test("Phase 3 additive migration preserves pre-Phase-3 SQLite Opportunity and Ev
   db.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test("Fix 1: recipient resolution handles ambiguous, skipped, confirmed, single, duplicate, invalid, and role-scoped contacts", () => {
+  const profile = sampleProfile();
+
+  // Two distinct addresses -> blank recipient and ambiguity warning
+  const twoEmailJob = makeJob({
+    channel: "Email",
+    destination: "",
+    post: "Frontend Developer. Email first@acme.test or second@acme.test",
+  });
+  const ambigAnalysis = analyzePreparation(twoEmailJob, profile, []);
+  const ambigMsg = generateMessages(twoEmailJob, profile, ambigAnalysis, [], {
+    hasPdfAttachment: true,
+  });
+  assert.equal(ambigAnalysis.resolvedRecipient.status, "ambiguous");
+  assert.equal(ambigMsg.recipient, "");
+  assert.ok(ambigMsg.warnings.some((w) => /multiple emails/i.test(w)));
+
+  // Skipped recipient -> remains blank, no fallback to first@acme.test
+  const skippedAnalysis = analyzePreparation(twoEmailJob, profile, [
+    {
+      id: "r-skip",
+      opportunityId: twoEmailJob.id,
+      key: "recipientEmail",
+      label: "Confirm recipient email address",
+      value: "",
+      status: "skipped",
+      scope: "job",
+      updatedAt: new Date().toISOString(),
+    },
+  ]);
+  const skippedMsg = generateMessages(twoEmailJob, profile, skippedAnalysis, [], {
+    hasPdfAttachment: true,
+  });
+  assert.equal(skippedMsg.recipient, "");
+  assert.equal(skippedAnalysis.resolvedRecipient.status, "skipped");
+
+  // Confirmed second address -> clears ambiguity warning
+  const confirmedAnalysis = analyzePreparation(twoEmailJob, profile, [
+    {
+      id: "r-ok",
+      opportunityId: twoEmailJob.id,
+      key: "recipientEmail",
+      label: "Confirm recipient email address",
+      value: "second@acme.test",
+      status: "answered",
+      scope: "job",
+      updatedAt: new Date().toISOString(),
+    },
+  ]);
+  const confirmedMsg = generateMessages(twoEmailJob, profile, confirmedAnalysis, [], {
+    hasPdfAttachment: true,
+  });
+  assert.equal(confirmedMsg.recipient, "second@acme.test");
+  assert.equal(confirmedAnalysis.resolvedRecipient.status, "confirmed");
+  assert.equal(
+    confirmedMsg.warnings.some((w) => /multiple emails/i.test(w)),
+    false,
+  );
+
+  // Invalid answer -> rejected, recipient stays blank
+  const invalidAnalysis = analyzePreparation(twoEmailJob, profile, [
+    {
+      id: "r-bad",
+      opportunityId: twoEmailJob.id,
+      key: "recipientEmail",
+      label: "Confirm recipient email address",
+      value: "not-an-email",
+      status: "answered",
+      scope: "job",
+      updatedAt: new Date().toISOString(),
+    },
+  ]);
+  assert.equal(invalidAnalysis.resolvedRecipient.status, "invalid");
+  assert.equal(invalidAnalysis.resolvedRecipient.value, "");
+
+  // Repeated copies of one address -> single distinct candidate inferred
+  const dupAddressJob = makeJob({
+    channel: "Email",
+    destination: "",
+    post: "Frontend Developer. Send to jobs@acme.test (or JOBS@ACME.TEST).",
+  });
+  const dupAnalysis = analyzePreparation(dupAddressJob, profile, []);
+  assert.equal(dupAnalysis.resolvedRecipient.status, "inferred");
+  assert.equal(dupAnalysis.resolvedRecipient.value, "jobs@acme.test");
+
+  // Separate contacts for two roles in one post
+  const splitPost = [
+    "Frontend Developer - React - one@acme.test",
+    "Backend Developer - Node.js - two@acme.test",
+  ].join("\n");
+  const role1 = makeJob({
+    role: "Frontend Developer",
+    channel: "Email",
+    destination: "",
+    post: splitPost,
+  });
+  const role2 = makeJob({
+    role: "Backend Developer",
+    channel: "Email",
+    destination: "",
+    post: splitPost,
+  });
+  assert.equal(
+    analyzePreparation(role1, profile, []).resolvedRecipient.value,
+    "one@acme.test",
+  );
+  assert.equal(
+    analyzePreparation(role2, profile, []).resolvedRecipient.value,
+    "two@acme.test",
+  );
+});
+
+test("Fix 2: reusable profile facts appear once when requested, yield to job overrides, and honor skips", () => {
+  const profile = sampleProfile();
+  profile.facts.noticePeriod = {
+    key: "noticePeriod",
+    label: "Notice period",
+    value: "17 days",
+    updatedAt: new Date().toISOString(),
+    source: "clarification",
+  };
+  profile.facts.salaryExpectation = {
+    key: "salaryExpectation",
+    label: "Expected compensation",
+    value: "15 LPA",
+    updatedAt: new Date().toISOString(),
+    source: "clarification",
+  };
+
+  const askNoticeJob = makeJob({
+    role: "Full Stack Developer",
+    channel: "Email",
+    destination: "hr@acme.test",
+    post: "Hiring Full Stack Developer with React and Node.js. Include notice period.",
+  });
+
+  // Profile fact appears once in Email and DM; unrequested compensation is omitted
+  const aProfile = analyzePreparation(askNoticeJob, profile, []);
+  const mProfile = generateMessages(askNoticeJob, profile, aProfile, [], {
+    hasPdfAttachment: true,
+  });
+  assert.equal(mProfile.emailBody.match(/17 days/g)?.length, 1);
+  assert.equal(mProfile.dmBody.match(/17 days/g)?.length, 1);
+  assert.equal(mProfile.emailBody.includes("15 LPA"), false);
+
+  // Job override takes precedence over profile fact
+  const aOverride = analyzePreparation(askNoticeJob, profile, [
+    {
+      id: "np-override",
+      opportunityId: askNoticeJob.id,
+      key: "noticePeriod",
+      label: "Notice period",
+      value: "30 days",
+      status: "answered",
+      scope: "job",
+      updatedAt: new Date().toISOString(),
+    },
+  ]);
+  const mOverride = generateMessages(askNoticeJob, profile, aOverride, [], {
+    hasPdfAttachment: true,
+  });
+  assert.equal(mOverride.emailBody.match(/30 days/g)?.length, 1);
+  assert.equal(mOverride.emailBody.includes("17 days"), false);
+
+  // Explicit skip suppresses profile fallback and keeps required prompt visible as unresolved
+  const aSkipped = analyzePreparation(askNoticeJob, profile, [
+    {
+      id: "np-skip",
+      opportunityId: askNoticeJob.id,
+      key: "noticePeriod",
+      label: "Notice period",
+      value: "",
+      status: "skipped",
+      scope: "job",
+      updatedAt: new Date().toISOString(),
+    },
+  ]);
+  const mSkipped = generateMessages(askNoticeJob, profile, aSkipped, [], {
+    hasPdfAttachment: true,
+  });
+  assert.equal(mSkipped.emailBody.includes("17 days"), false);
+  const skippedPrompt = aSkipped.clarifications.find(
+    (c) => c.key === "noticePeriod",
+  );
+  assert.equal(skippedPrompt?.status, "skipped");
+  assert.equal(skippedPrompt?.required, true);
+  assert.ok(aSkipped.missingRequiredSteps.some((s) => s.includes("Notice period")));
+
+  // Post that asks none of those facts includes none of them
+  const plainJob = makeJob({
+    role: "Full Stack Developer",
+    channel: "Email",
+    destination: "hr@acme.test",
+    post: "Hiring Full Stack Developer with React and Node.js.",
+  });
+  const aPlain = analyzePreparation(plainJob, profile, []);
+  const mPlain = generateMessages(plainJob, profile, aPlain, [], {
+    hasPdfAttachment: true,
+  });
+  assert.equal(mPlain.emailBody.includes("17 days"), false);
+  assert.equal(mPlain.emailBody.includes("15 LPA"), false);
+});
+
+test("Fix 3: revision_submission_lock migration backfills currently bound revisions", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "applyos-lock-mig-"));
+  const tmpDbPath = path.join(tmpDir, "test.db");
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(tmpDbPath);
+
+  const m1 = fs.readFileSync(
+    path.resolve("web/prisma/migrations/20261209175529_daily_queue/migration.sql"),
+    "utf8",
+  );
+  const m2 = fs.readFileSync(
+    path.resolve("web/prisma/migrations/20261210051323_phase3_preparation/migration.sql"),
+    "utf8",
+  );
+  const m3 = fs.readFileSync(
+    path.resolve("web/prisma/migrations/20261210060902_revision_submission_lock/migration.sql"),
+    "utf8",
+  );
+
+  db.exec(m1);
+  db.exec(m2);
+  db.prepare(
+    `INSERT INTO "Opportunity" ("id", "company", "role", "channel", "destination", "source", "post", "deadline", "status", "appliedRevisionId")
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    "22222222-2222-4222-8222-222222222222",
+    "LockCo",
+    "Full Stack Developer",
+    "Form",
+    "https://example.org",
+    "",
+    "Post",
+    "",
+    "Applied",
+    "33333333-3333-4333-8333-333333333333",
+  );
+  db.prepare(
+    `INSERT INTO "PreparationRevision" ("id", "opportunityId", "revisionNumber", "roleSnapshot", "channelSnapshot", "profileSnapshot", "answersSnapshot", "selectionSnapshot", "checksSnapshot", "createdAt")
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    "33333333-3333-4333-8333-333333333333",
+    "22222222-2222-4222-8222-222222222222",
+    1,
+    "Full Stack Developer",
+    "Form",
+    "{}",
+    "[]",
+    "{}",
+    "{}",
+    "2026-12-10 05:00:00",
+  );
+  db.prepare(
+    `INSERT INTO "Event" ("opportunityId", "label", "createdAt") VALUES (?, ?, ?)`,
+  ).run(
+    "22222222-2222-4222-8222-222222222222",
+    "Marked applied",
+    "2026-12-10 05:10:00",
+  );
+
+  db.exec(m3);
+
+  const rev = db
+    .prepare(`SELECT "firstSubmittedAt" FROM "PreparationRevision" WHERE "id" = ?`)
+    .get("33333333-3333-4333-8333-333333333333");
+  assert.equal(rev.firstSubmittedAt, "2026-12-10 05:10:00");
+
+  db.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});

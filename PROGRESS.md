@@ -28,6 +28,8 @@ Use a local Next.js app with TypeScript, Prisma and SQLite. Follow Jellykit’s 
 
 ## Journal
 
+- 2026-12-10 · Fixed three pre-Phase-4 preparation bugs: shared one recipient resolution decision across prompts/messages/UI (blocking ambiguous or skipped recipients and isolating per-role contacts), included resolved reusable profile facts once in generated Email & DM previews with job-override and skip precedence, and added `PreparationRevision.firstSubmittedAt` with atomic server-side locking so undone submissions stay permanently read-only while allowing new editable revisions (`v2`). Older undone submissions made before migration `20261210060902_revision_submission_lock` whose `appliedRevisionId` was already cleared to `NULL` cannot be retroactively identified.
+
 - 2026-12-10 · Built Phase 3 preparation workspace: added Profile editor with optional reviewed PDF import (`pdfjs-dist`), per-opening requirement evidence/gap analysis, output-changing clarifications (`Save to profile` / `This job only` / `Skip`), Playwright HTML-to-PDF rendering with remote-request blocking and 6 post-render verification checks, immutable `PreparationRevision` snapshots bound on submission, and 5-part Email & DM previews with user-edit diff protection.
 
 - 2026-12-10 · Added the Phase 2 import preview, editable rules and duplicate checks. The dashboard reads pasted text locally. It checks URL format only. Unusual layouts or ambiguous instructions may require manual corrections. Rules are stored per browser, and the sample workspace keeps changes temporary.
@@ -51,6 +53,6 @@ Use a local Next.js app with TypeScript, Prisma and SQLite. Follow Jellykit’s 
 
 ## Phase 3 checks
 
-- Passed `node test_pipeline.js`, `node --experimental-strip-types web/tests/matching.mjs` (6/6), `node --experimental-strip-types web/tests/phase3.mjs` (7/7), and `npm --prefix web run build`.
-- Verified additive migration against pre-Phase-3 SQLite `Opportunity` and `Event` rows, zero-overlap Go/AWS PDF generation, special-character escaping, multi-page overflow detection, broken/empty/encrypted PDF error handling, and 5-part Email & DM rules.
-- Verified live production server in headless Chrome at desktop (1440 px) and mobile (390 px) widths across Light and Dark themes: sample workspace isolation, manual profile persistence, conflicting PDF import review, PDF download without status mutation, revision binding on **Mark applied**, profile edit + `v2` regeneration preserving `v1` submitted bytes/messages, and user-edited message diff protection.
+- Passed `node test_pipeline.js`, `node --experimental-strip-types web/tests/matching.mjs` (6/6), `node --experimental-strip-types web/tests/phase3.mjs` (10/10), and `npm --prefix web run build`.
+- Verified additive migrations against pre-Phase-3 and pre-fix SQLite copies, zero-overlap Go/AWS PDF generation, special-character escaping, multi-page overflow detection, broken/empty/encrypted PDF error handling, 5-part Email & DM rules, ambiguous/skipped/confirmed/role-scoped recipient handling, and reusable profile fact precedence/skipping.
+- Verified live production server in headless Chrome across Light and Dark themes (desktop 1440 px and mobile 390 px) and API concurrency checks: sample workspace isolation, manual profile persistence, conflicting PDF import review, PDF download without status mutation, revision binding + `firstSubmittedAt` lock surviving `Undo submission` (`409` on `PATCH`, including racing stale `PATCH` vs submit), `v2` creation/editing/submission, reply undo, archive/restore, and manual submissions without a revision.
