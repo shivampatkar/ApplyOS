@@ -2,7 +2,7 @@
 
 A personal workspace for turning LinkedIn hiring posts into applications and tracking what happens next.
 
-**Current milestone — Phase 2 matching and import.** See [PROGRESS.md](PROGRESS.md) for the handoff, checks and upcoming work.
+**Current milestone — Phase 3 preparation workspace.** See [PROGRESS.md](PROGRESS.md) for the handoff, checks and upcoming work.
 
 ## Run the dashboard
 
@@ -14,7 +14,13 @@ npm --prefix web run setup
 npm --prefix web run dev
 ```
 
-Open http://127.0.0.1:3000. Choose **Try sample data** for a temporary workspace, or **Add opportunity** to save a real post. The local database is `web/prisma/applyos.db`. Back it up with the app stopped.
+For server-side PDF resume rendering, ApplyOS uses local Google Chrome if installed and falls back to Playwright's bundled Chromium. On a clean machine without Chrome, run once:
+
+```sh
+npx --prefix web playwright install chromium
+```
+
+Open http://127.0.0.1:3000. Choose **Try sample data** for a temporary workspace, **Profile** to manage your confirmed experience (or review an optional PDF import), or **Add opportunity** to save a real post. The local database is `web/prisma/applyos.db`, and generated resume PDFs are stored locally under `web/uploads/resumes/`. Back up `applyos.db` with the app stopped.
 
 Choose **Import posts** to paste LinkedIn hiring posts. Put `---` on a line between posts and paste each original URL alongside its text. Use **Try sample data → Import posts → Try an example** for a temporary walkthrough.
 
@@ -22,7 +28,12 @@ Choose **Import posts** to paste LinkedIn hiring posts. Put `---` on a line betw
 
 Open a role to edit, archive, mark applied or log a reply. The Applied count includes replies. Filter by Awaiting reply for unanswered applications. Email links use your default mail app.
 
-Run the matching checks from the repository root with `node --experimental-strip-types web/tests/matching.mjs`.
+Run the matching and Phase 3 preparation checks from the repository root with:
+
+```sh
+node --experimental-strip-types web/tests/matching.mjs
+node --experimental-strip-types web/tests/phase3.mjs
+```
 
 ## Build journal
 
@@ -31,7 +42,7 @@ Run the matching checks from the repository root with `node --experimental-strip
 | Baseline | Preserve the existing CLI and document its limits | Captured |
 | 1 · Daily queue | Paste a post, open a form, confirm submission and see it after restart | Built |
 | 2 · Matching | Split posts into openings, route each one and catch reposts | Built |
-| 3 · Preparation | Edit profile facts, generate a checked resume and preview messages | Planned |
+| 3 · Preparation | Edit profile facts, generate a checked resume and preview messages | Built |
 | 4 · Gmail and tracking | Create drafts, reconcile manual sends and classify replies | Planned |
 
 Keep commits focused on one change. Update this table when a milestone passes its checks and record the checks in the commit or pull request.
