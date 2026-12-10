@@ -1,7 +1,11 @@
 import { PrismaClient } from "@prisma/client";
 
 const cache = globalThis as typeof globalThis & { db?: PrismaClient };
-export const db = (cache.db ??= new PrismaClient());
+export const db = (cache.db ??= new PrismaClient(
+  process.env.APPLYOS_DATABASE_URL
+    ? { datasources: { db: { url: process.env.APPLYOS_DATABASE_URL } } }
+    : undefined,
+));
 
 export function apiError(message: string, status = 400) {
   return Response.json({ message }, { status });

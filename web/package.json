@@ -5,7 +5,9 @@
     "dev": "next dev --webpack -H 127.0.0.1",
     "build": "next build --webpack",
     "start": "next start -H 127.0.0.1",
-    "setup": "node scripts/init.mjs && prisma generate && prisma migrate deploy"
+    "setup": "node scripts/init.mjs && prisma generate && prisma migrate deploy",
+    "backup": "node scripts/backup.mjs",
+    "restore": "node scripts/restore.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5",
