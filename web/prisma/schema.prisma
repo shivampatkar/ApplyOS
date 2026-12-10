@@ -8,19 +8,22 @@ datasource db {
 }
 
 model Opportunity {
-  id          String   @id
-  company     String
-  role        String
-  channel     String
-  destination String
-  source      String
-  post        String
-  deadline    String
-  status      String
-  archived    Boolean  @default(false)
-  version     Int      @default(1)
-  createdAt   DateTime @default(now())
-  events      Event[]
+  id                String                @id
+  company           String
+  role              String
+  channel           String
+  destination       String
+  source            String
+  post              String
+  deadline          String
+  status            String
+  archived          Boolean               @default(false)
+  version           Int                   @default(1)
+  appliedRevisionId String?
+  createdAt         DateTime              @default(now())
+  events            Event[]
+  answers           JobAnswer[]
+  revisions         PreparationRevision[]
 }
 
 model Event {
@@ -29,6 +32,58 @@ model Event {
   opportunity   Opportunity @relation(fields: [opportunityId], references: [id])
   label         String
   createdAt     DateTime    @default(now())
+
+  @@index([opportunityId])
+}
+
+model Profile {
+  id        String   @id
+  data      String
+  version   Int      @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model JobAnswer {
+  id            String      @id
+  opportunityId String
+  opportunity   Opportunity @relation(fields: [opportunityId], references: [id])
+  key           String
+  label         String
+  value         String
+  status        String
+  scope         String
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@unique([opportunityId, key])
+  @@index([opportunityId])
+}
+
+model PreparationRevision {
+  id                    String      @id
+  opportunityId         String
+  opportunity           Opportunity @relation(fields: [opportunityId], references: [id])
+  revisionNumber        Int
+  roleSnapshot          String
+  channelSnapshot       String
+  profileSnapshot       String
+  answersSnapshot       String
+  selectionSnapshot     String
+  checksSnapshot        String
+  pdfFileKey            String      @default("")
+  pdfSha256             String      @default("")
+  pdfPageCount          Int         @default(0)
+  extractedText         String      @default("")
+  emailSubject          String      @default("")
+  emailBody             String      @default("")
+  emailGeneratedSubject String      @default("")
+  emailGeneratedBody    String      @default("")
+  emailEdited           Boolean     @default(false)
+  dmBody                String      @default("")
+  dmGeneratedBody       String      @default("")
+  dmEdited              Boolean     @default(false)
+  createdAt             DateTime    @default(now())
 
   @@index([opportunityId])
 }
