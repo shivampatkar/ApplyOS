@@ -815,6 +815,274 @@ dialog.wide {
 .reviewList summary {
   color: var(--dim);
 }
+.bottom .profile {
+  text-align: left;
+  border-radius: 0;
+  padding: 16px 8px 4px;
+  color: var(--ink);
+}
+.bottom .profile:hover {
+  background: transparent;
+}
+dialog.wide.xl {
+  width: min(1160px, 100%);
+}
+.profileWorkspace,
+.profileForm,
+.prepareGrid,
+.prepareCol,
+.msgFields,
+.revList,
+.diffReview {
+  display: grid;
+  gap: 16px;
+}
+.profileWorkspace {
+  margin-top: 22px;
+}
+.profileCard,
+.prepCard,
+.submittedBox {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+}
+.profileCard {
+  display: grid;
+  gap: 14px;
+}
+.profileHeader,
+.diffToolbar,
+.diffMeta,
+.clarifyHead,
+.prepareMeta,
+.revItem {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.profileHeader h2,
+.profileHeader h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.profileGrid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.profileSubCard,
+.clarifyItem,
+.diffItem,
+.checkCard {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  background: light-dark(#faf8f3, #171922);
+  display: grid;
+  gap: 10px;
+}
+.diffItem.conflict {
+  border-color: light-dark(#e6b74b, #9c792d);
+}
+.diffCols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.diffPreview {
+  font-size: 12px;
+  word-break: break-word;
+}
+.diffActions,
+.clarifyActions,
+.reorderBar,
+.chipRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.checkboxRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 520;
+  cursor: pointer;
+}
+.checkboxRow input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--action);
+}
+.indentBullet {
+  margin-left: 20px;
+  font-size: 13px;
+  font-weight: 440;
+}
+.profileFooter {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.errorBox,
+.warnBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: light-dark(#fdeceb, #3f2223);
+  color: light-dark(#9a221b, #ffb0ab);
+  font-size: 13px;
+}
+.warnBanner {
+  background: light-dark(#fbe5a0, #514022);
+  color: light-dark(#4d3607, #ffe7a8);
+  justify-content: flex-start;
+}
+.warnText {
+  color: light-dark(#8b5a00, #ffd57e);
+  font-size: 13px;
+}
+.statusOk {
+  color: light-dark(#1c6e45, #84e1b0);
+  font-size: 13px;
+  font-weight: 560;
+}
+.prepareMeta {
+  padding-bottom: 14px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.prepareGrid {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  align-items: start;
+}
+.evidenceBlock {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+.evidenceList {
+  display: grid;
+  gap: 6px;
+  list-style: none;
+}
+.evidenceList li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.changesBox ul {
+  padding-left: 18px;
+  margin-top: 6px;
+  display: grid;
+  gap: 4px;
+  color: var(--dim);
+  font-size: 13px;
+}
+.adjustDetails {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-top: 10px;
+}
+.adjustBody,
+.toggleGroup {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+}
+.pdfCheckSection {
+  margin-top: 14px;
+  display: grid;
+  gap: 12px;
+}
+.checksGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.checkCard .pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.checkCard .pill svg {
+  width: 14px;
+  height: 14px;
+}
+.pdfFrame {
+  width: 100%;
+  height: 460px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: white;
+}
+.diffBox {
+  border: 1px solid light-dark(#e6b74b, #9c792d);
+  border-radius: 10px;
+  padding: 12px;
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.diffLines {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  max-height: 180px;
+  overflow: auto;
+  display: grid;
+  gap: 2px;
+}
+.diffLine.added {
+  background: light-dark(#dff6ea, #1a3b2c);
+  padding: 2px 6px;
+}
+.diffLine.removed {
+  background: light-dark(#fdeceb, #3f2223);
+  padding: 2px 6px;
+}
+.revItem {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.revItem.active {
+  border-color: var(--action);
+}
+.factsGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
+}
+@media (max-width: 1023px) {
+  .prepareGrid,
+  .profileGrid2,
+  .diffCols,
+  .checksGrid,
+  .factsGrid {
+    grid-template-columns: 1fr;
+  }
+}
 @media (max-width: 1150px) {
   :root {
     --side: 204px;

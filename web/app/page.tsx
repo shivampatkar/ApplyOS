@@ -30,6 +30,7 @@ import {
   Moon,
   Monitor,
   Import,
+  UserRound,
 } from "lucide-react";
 import {
   channels,
@@ -39,9 +40,13 @@ import {
   submitted,
   validate,
   type Job,
+  type ProfileData,
 } from "./model";
 import { Details, Editor, Panel, Destination } from "./Detail";
 import { ImportPosts } from "./ImportPosts";
+import { PreparePanel } from "./PreparePanel";
+import { ProfileView } from "./ProfileView";
+import { emptyProfile, sampleProfile } from "./profile";
 
 const methods = [FileText, Mail, MessageCircle, Link2];
 const themes = [
@@ -181,6 +186,9 @@ function fresh(): Job {
 export default function Dashboard() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [demo, setDemo] = useState<Job[] | null>(null);
+  const [profile, setProfile] = useState<ProfileData>(emptyProfile);
+  const [profileVersion, setProfileVersion] = useState(0);
+  const [demoProfile, setDemoProfile] = useState<ProfileData | null>(null);
   const [view, setView] = useState("Overview");
   const [status, setStatus] = useState("");
   const [channel, setChannel] = useState("");
@@ -189,6 +197,7 @@ export default function Dashboard() {
   const [filters, setFilters] = useState(false);
   const [mobile, setMobile] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
+  const [preparingJob, setPreparingJob] = useState<Job | null>(null);
   const [editing, setEditing] = useState(false);
   const [importing, setImporting] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -199,9 +208,17 @@ export default function Dashboard() {
   async function load() {
     setLoadState("Loading…");
     try {
-      const res = await fetch("/api/jobs");
-      if (!res.ok) throw new Error();
-      setJobs(await res.json());
+      const [jobsRes, profileRes] = await Promise.all([
+        fetch("/api/jobs"),
+        fetch("/api/profile"),
+      ]);
+      if (!jobsRes.ok) throw new Error();
+      setJobs(await jobsRes.json());
+      if (profileRes.ok) {
+        const p = await profileRes.json();
+        setProfile(p.data ?? emptyProfile());
+        setProfileVersion(p.version ?? 0);
+      }
       setLoadState("");
     } catch {
       setLoadState("Could not load your workspace.");
@@ -289,7 +306,7 @@ export default function Dashboard() {
         const res = await fetch("/api/jobs", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...row, events: undefined }),
+          body: JSON.stringify({ ...row, events: undefined, revisions: undefined }),
         });
         const result = await res.json();
         if (!res.ok) {
@@ -304,6 +321,7 @@ export default function Dashboard() {
       if (demo) setDemo(next);
       else setJobs(next);
       setJob(null);
+      setPreparingJob(null);
       if (!previous) navigate("Overview");
       setToast({
         text: undoing
@@ -322,11 +340,54 @@ export default function Dashboard() {
       setBusy(false);
     }
   }
+  async function saveProfile(next: ProfileData): Promise<boolean> {
+    if (busy) return false;
+    setBusy(true);
+    setError("");
+    try {
+      if (demo) {
+        setDemoProfile(next);
+        setToast({ text: "Sample profile updated" });
+        return true;
+      }
+      const res = await fetch("/api/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ version: profileVersion, data: next }),
+      });
+      const result = await res.json();
+      if (!res.ok) {
+        setError(result.message || "Could not save profile.");
+        return false;
+      }
+      setProfile(result.data);
+      setProfileVersion(result.version);
+      setToast({ text: "Profile saved" });
+      return true;
+    } catch {
+      setError("Could not save profile. Check your connection and retry.");
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
   function switchDemo() {
     setToast(null);
+    setPreparingJob(null);
+    setJob(null);
     setDemo(demo ? null : samples());
+    setDemoProfile(demo ? null : sampleProfile());
     navigate("Overview");
   }
+  const activeProfile = demo ? (demoProfile ?? sampleProfile()) : profile;
+  const profileDisplayName = activeProfile.contact.fullName || "Your profile";
+  const initials =
+    profileDisplayName
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((s) => s[0].toUpperCase())
+      .join("") || "ME";
   const title =
     job &&
     (job.version
@@ -371,22 +432,34 @@ export default function Dashboard() {
             </button>
           );
         })}
+        <h4>Candidate</h4>
+        <button
+          className={view === "Profile" ? "selected" : ""}
+          onClick={() => navigate("Profile")}
+        >
+          <UserRound />
+          Profile
+        </button>
       </nav>
       <div className="bottom">
         <button onClick={switchDemo} disabled={busy}>
           <Aperture />
           {demo ? "Exit sample data" : "Try sample data"}
         </button>
-        <div className="profile">
-          <b>SP</b>
+        <button
+          type="button"
+          className="profile"
+          onClick={() => navigate("Profile")}
+        >
+          <b>{initials}</b>
           <div>
-            Shivam Patkar
+            {profileDisplayName}
             <small>
               <Database />
-              Local workspace
+              {demo ? "Sample session" : "Local workspace"}
             </small>
           </div>
-        </div>
+        </button>
       </div>
     </>
   );
@@ -439,28 +512,40 @@ export default function Dashboard() {
           )}
           <div className="pageTitle">
             <h1>{view}</h1>
-            <div className="intake">
-              <button
-                className="btn"
-                disabled={!!loadState && !demo}
-                onClick={() => {
-                  setToast(null);
-                  setImporting(true);
-                }}
-              >
-                <Import /> Import posts
-              </button>
-              <button
-                className="primary"
-                onClick={() => open()}
-                disabled={!!loadState && !demo}
-              >
-                <Plus />
-                Add opportunity
-              </button>
-            </div>
+            {view !== "Profile" && (
+              <div className="intake">
+                <button
+                  className="btn"
+                  disabled={!!loadState && !demo}
+                  onClick={() => {
+                    setToast(null);
+                    setImporting(true);
+                  }}
+                >
+                  <Import /> Import posts
+                </button>
+                <button
+                  className="primary"
+                  onClick={() => open()}
+                  disabled={!!loadState && !demo}
+                >
+                  <Plus />
+                  Add opportunity
+                </button>
+              </div>
+            )}
           </div>
-          {view === "Overview" && (
+          {view === "Profile" ? (
+            <ProfileView
+              profile={activeProfile}
+              version={demo ? 1 : profileVersion}
+              demo={!!demo}
+              busy={busy}
+              onSave={saveProfile}
+            />
+          ) : (
+            <>
+              {view === "Overview" && (
             <div className="cards">
               {cards.map(({ label, Icon, color }, i) => (
                 <button
@@ -672,6 +757,8 @@ export default function Dashboard() {
               </>
             )}
           </div>
+            </>
+          )}
         </section>
       </main>
       {toast && (
@@ -726,11 +813,50 @@ export default function Dashboard() {
               job={job}
               save={save}
               busy={busy}
+              demo={!!demo}
               edit={() => setEditing(true)}
+              prepare={() => {
+                setPreparingJob(job);
+                setJob(null);
+              }}
             />
           )}
           {error && <p role="alert">{error}</p>}
         </Panel>
+      )}
+      {preparingJob && (
+        <PreparePanel
+          job={preparingJob}
+          profile={activeProfile}
+          demo={!!demo}
+          onClose={() => setPreparingJob(null)}
+          onProfileUpdated={(next, nextVersion) => {
+            if (demo) setDemoProfile(next);
+            else {
+              setProfile(next);
+              if (typeof nextVersion === "number") setProfileVersion(nextVersion);
+            }
+          }}
+          onJobUpdated={(updated) => {
+            setPreparingJob(updated);
+            if (demo) {
+              setDemo((cur) =>
+                cur ? cur.map((j) => (j.id === updated.id ? updated : j)) : cur,
+              );
+            } else {
+              setJobs((cur) =>
+                cur.map((j) => (j.id === updated.id ? updated : j)),
+              );
+            }
+          }}
+          onMarkApplied={async (targetJob, revisionId) => {
+            await save({
+              ...targetJob,
+              status: "Applied",
+              appliedRevisionId: revisionId,
+            });
+          }}
+        />
       )}
     </>
   );

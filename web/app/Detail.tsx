@@ -1,8 +1,10 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Archive,
   ArrowUpRight,
   Check,
+  Download,
+  FileText,
   Pencil,
   RotateCcw,
   X,
@@ -14,11 +16,13 @@ export function Panel({
   close,
   title,
   wide = false,
+  xl = false,
 }: {
   children: ReactNode;
   close: () => void;
   title: string;
   wide?: boolean;
+  xl?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -28,7 +32,7 @@ export function Panel({
   }, []);
   return (
     <dialog
-      className={wide ? "wide" : undefined}
+      className={xl ? "wide xl" : wide ? "wide" : undefined}
       ref={ref}
       aria-label={title}
       onCancel={(e) => {
@@ -153,8 +157,33 @@ export function Details({
   save,
   busy,
   edit,
-}: Omit<Props, "change"> & { edit: () => void }) {
-  const update = (status: string) => save({ ...job, status });
+  prepare,
+  demo = false,
+}: Omit<Props, "change"> & {
+  edit: () => void;
+  prepare: () => void;
+  demo?: boolean;
+}) {
+  const revisions = job.revisions ?? [];
+  const [selectedRevisionId, setSelectedRevisionId] = useState<string>(
+    job.appliedRevisionId ?? revisions[0]?.id ?? "",
+  );
+  useEffect(() => {
+    setSelectedRevisionId(job.appliedRevisionId ?? revisions[0]?.id ?? "");
+  }, [job.id, job.appliedRevisionId, revisions.length]);
+
+  const submittedRev = job.appliedRevisionId
+    ? revisions.find((r) => r.id === job.appliedRevisionId) ?? null
+    : null;
+  const latestRev = revisions[0] ?? null;
+
+  const update = (status: string) =>
+    save({
+      ...job,
+      status,
+      appliedRevisionId:
+        status === "Applied" ? selectedRevisionId || null : job.appliedRevisionId,
+    });
   return (
     <div className="details">
       <p>
@@ -162,6 +191,10 @@ export function Details({
       </p>
       {job.deadline && <p>Deadline · {job.deadline}</p>}
       <div className="flex flex-wrap gap-2">
+        <button type="button" className="btn" onClick={prepare}>
+          <FileText />
+          Prepare application
+        </button>
         {job.destination && <Destination job={job} />}
         {job.source && (
           <a className="btn" target="_blank" rel="noreferrer" href={job.source}>
@@ -169,6 +202,79 @@ export function Details({
           </a>
         )}
       </div>
+      {submittedRev && (
+        <div className="submittedBox">
+          <div className="profileHeader">
+            <strong>
+              Submitted package · Resume v{submittedRev.revisionNumber}
+            </strong>
+            {!demo && submittedRev.pdfFileKey && (
+              <a
+                className="btn"
+                href={`/api/revisions/${submittedRev.id}/pdf?download=1&log=1`}
+              >
+                <Download /> Download submitted PDF
+              </a>
+            )}
+          </div>
+          <small>
+            Submitted {new Date(submittedRev.createdAt).toLocaleString("en-IN")} ·{" "}
+            {submittedRev.pdfPageCount || 1} page
+          </small>
+          {(submittedRev.emailSubject || submittedRev.dmBody) && (
+            <details className="mt-2">
+              <summary>Submitted email & DM snapshot</summary>
+              {submittedRev.emailSubject && (
+                <div className="mt-2">
+                  <small>Subject: {submittedRev.emailSubject}</small>
+                  <div className="raw mt-1">{submittedRev.emailBody}</div>
+                </div>
+              )}
+              {submittedRev.dmBody && (
+                <div className="mt-2">
+                  <small>DM message</small>
+                  <div className="raw mt-1">{submittedRev.dmBody}</div>
+                </div>
+              )}
+            </details>
+          )}
+        </div>
+      )}
+      {!submittedRev && latestRev && (
+        <div className="submittedBox">
+          <div className="profileHeader">
+            <strong>
+              Latest prepared · Resume v{latestRev.revisionNumber} (
+              {revisions.length} revision{revisions.length === 1 ? "" : "s"})
+            </strong>
+            {!demo && latestRev.pdfFileKey && (
+              <a
+                className="btn"
+                href={`/api/revisions/${latestRev.id}/pdf?download=1&log=1`}
+              >
+                <Download /> Download PDF
+              </a>
+            )}
+          </div>
+          {!submitted(job) && (
+            <label className="mt-2">
+              Revision to attach on Mark applied
+              <select
+                value={selectedRevisionId}
+                onChange={(e) => setSelectedRevisionId(e.target.value)}
+              >
+                {revisions.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    v{r.revisionNumber} ·{" "}
+                    {new Date(r.createdAt).toLocaleString("en-IN")}
+                  </option>
+                ))}
+                <option value="">Manual submission (no generated PDF)</option>
+              </select>
+            </label>
+          )}
+        </div>
+      )}
       {job.post && <div className="raw">{job.post}</div>}
       <fieldset disabled={busy} className="flex flex-wrap gap-2">
         {!job.archived && (
