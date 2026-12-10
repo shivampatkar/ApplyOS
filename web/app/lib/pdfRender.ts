@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import {
   validUrl,
@@ -13,7 +14,18 @@ import {
 import { termPresentInText } from "../prepare.ts";
 import { extractPdfText } from "./pdfExtract.ts";
 
-const RESUME_DIR = path.resolve(process.cwd(), "uploads", "resumes");
+export function getResumeDir(): string {
+  if (process.env.APPLYOS_UPLOADS_DIR) {
+    return path.resolve(process.env.APPLYOS_UPLOADS_DIR, "resumes");
+  }
+  return path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "..",
+    "uploads",
+    "resumes",
+  );
+}
 
 export function escapeHtml(value: string): string {
   return value
@@ -397,8 +409,9 @@ export async function renderAndVerifyResumePdf(input: {
 
 export function safePdfPath(fileKey: string): string | null {
   if (!/^[a-f0-9-]{36}$/.test(fileKey)) return null;
-  const resolved = path.resolve(RESUME_DIR, `${fileKey}.pdf`);
-  if (path.dirname(resolved) !== RESUME_DIR) return null;
+  const dir = getResumeDir();
+  const resolved = path.resolve(dir, `${fileKey}.pdf`);
+  if (path.dirname(resolved) !== dir) return null;
   return resolved;
 }
 
@@ -406,7 +419,7 @@ export async function savePdfFile(pdfBytes: Buffer): Promise<string> {
   const fileKey = randomUUID();
   const target = safePdfPath(fileKey);
   if (!target) throw new Error("Invalid generated file key");
-  await fs.mkdir(RESUME_DIR, { recursive: true });
+  await fs.mkdir(getResumeDir(), { recursive: true });
   await fs.writeFile(target, pdfBytes);
   return fileKey;
 }
