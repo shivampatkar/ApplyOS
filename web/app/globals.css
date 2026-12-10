@@ -894,6 +894,11 @@ dialog.wide.xl {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
+.diffCols > div {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+}
 .diffPreview {
   font-size: 12px;
   word-break: break-word;
@@ -1074,6 +1079,12 @@ dialog.wide.xl {
   clip: rect(0, 0, 0, 0);
   border: 0;
 }
+@media (min-width: 1024px) {
+  .prepareGrid > .prepareCol:first-child {
+    position: sticky;
+    top: 12px;
+  }
+}
 @media (max-width: 1023px) {
   .prepareGrid,
   .profileGrid2,
@@ -1107,6 +1118,12 @@ dialog.wide.xl {
   .date,
   .headings span:nth-child(4) {
     display: none;
+  }
+}
+@media (min-width: 1024px) {
+  .prepareGrid > .prepareCol:first-child {
+    position: sticky;
+    top: 12px;
   }
 }
 @media (max-width: 1023px) {

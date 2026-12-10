@@ -38,6 +38,45 @@ function moveItem<T>(list: T[], index: number, delta: -1 | 1): T[] {
   return copy;
 }
 
+function summarizeDiffItem(section: string, raw: unknown): string {
+  if (!raw || typeof raw !== "object") return "";
+  const item = raw as Record<string, unknown>;
+  if (section === "links") return `${item.label || "Link"} — ${item.url || ""}`;
+  if (section === "skillGroups") {
+    const items = Array.isArray(item.items) ? item.items.join(", ") : "";
+    return `${item.category || "Skills"}: ${items}`;
+  }
+  if (section === "experiences") {
+    const dates = [item.startDate, item.ongoing ? "Present" : item.endDate]
+      .filter(Boolean)
+      .join(" – ");
+    const bullets = Array.isArray(item.bullets) ? item.bullets.join(" • ") : "";
+    return [
+      [item.role, item.company].filter(Boolean).join(" @ "),
+      dates,
+      bullets,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  if (section === "projects") {
+    const stack = Array.isArray(item.techStack) ? item.techStack.join(", ") : "";
+    return [item.name, stack].filter(Boolean).join(" · ");
+  }
+  if (section === "education") {
+    return [
+      item.institution,
+      item.degree,
+      [item.startDate, item.endDate].filter(Boolean).join("–"),
+      item.grade,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  if (section === "achievements") return String(item.text || "");
+  return "";
+}
+
 export function ProfileView({ profile, version, demo, busy, onSave }: Props) {
   const [draft, setDraft] = useState<ProfileData>(profile);
   const [error, setError] = useState("");
@@ -312,8 +351,8 @@ export function ProfileView({ profile, version, demo, busy, onSave }: Props) {
                     <small>Existing value</small>
                     <p>{item.existingValue || "Empty"}</p>
                   </div>
-                  <div>
-                    <small>Proposed from PDF (editable)</small>
+                  <label>
+                    Proposed from PDF (editable)
                     <input
                       aria-label={`Edit proposed ${item.label}`}
                       value={contactEdits[item.field] ?? item.proposedValue}
@@ -324,7 +363,7 @@ export function ProfileView({ profile, version, demo, busy, onSave }: Props) {
                         })
                       }
                     />
-                  </div>
+                  </label>
                 </div>
                 <div className="diffActions">
                   <button
@@ -373,14 +412,14 @@ export function ProfileView({ profile, version, demo, busy, onSave }: Props) {
                       <small>Existing</small>
                       <p className="diffPreview">
                         {item.existing
-                          ? JSON.stringify(item.existing)
+                          ? summarizeDiffItem(section, item.existing)
                           : "New entry"}
                       </p>
                     </div>
                     <div>
                       <small>Proposed from PDF</small>
                       <p className="diffPreview">
-                        {JSON.stringify(item.proposed)}
+                        {summarizeDiffItem(section, item.proposed)}
                       </p>
                     </div>
                   </div>

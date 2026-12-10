@@ -478,9 +478,9 @@ export function PreparePanel({
   const pdfPreviewSrc = activeRevision
     ? demo
       ? demoPdfMap[activeRevision.id]
-        ? `data:application/pdf;base64,${demoPdfMap[activeRevision.id]}`
+        ? `data:application/pdf;base64,${demoPdfMap[activeRevision.id]}#navpanes=0`
         : ""
-      : `/api/revisions/${activeRevision.id}/pdf`
+      : `/api/revisions/${activeRevision.id}/pdf#navpanes=0`
     : "";
 
   const toggleId = (
