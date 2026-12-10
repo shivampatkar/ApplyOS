@@ -12,6 +12,8 @@ import {
 const include = {
   events: { orderBy: { id: "desc" as const } },
   revisions: { orderBy: { revisionNumber: "desc" as const } },
+  drafts: { orderBy: { createdAt: "desc" as const } },
+  threadEvents: { orderBy: { internalDate: "desc" as const } },
 };
 const error = apiError;
 

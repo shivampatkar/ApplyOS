@@ -30,6 +30,8 @@ export async function GET(
       events: { orderBy: { id: "desc" } },
       answers: { orderBy: { updatedAt: "desc" } },
       revisions: { orderBy: { revisionNumber: "desc" } },
+      drafts: { orderBy: { createdAt: "desc" } },
+      threadEvents: { orderBy: { internalDate: "desc" } },
     },
   });
   if (!opportunity) return apiError("Opportunity not found", 404);
