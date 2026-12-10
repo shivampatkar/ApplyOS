@@ -20,6 +20,8 @@ import {
   type GeneratedMessages,
 } from "./lib/messages";
 import type {
+  GmailAccountSummary,
+  GmailDraftRecord,
   Job,
   JobAnswerRecord,
   PdfVerificationResult,
@@ -32,6 +34,7 @@ import { analyzePreparation, type ClarificationPrompt } from "./prepare";
 type Props = {
   job: Job;
   profile: ProfileData;
+  gmailAccount?: GmailAccountSummary | null;
   demo: boolean;
   onClose: () => void;
   onProfileUpdated: (next: ProfileData, version?: number) => void;
@@ -50,6 +53,7 @@ function parseJson<T>(raw: string, fallback: T): T {
 export function PreparePanel({
   job,
   profile,
+  gmailAccount = null,
   demo,
   onClose,
   onProfileUpdated,
@@ -59,6 +63,14 @@ export function PreparePanel({
   const [answers, setAnswers] = useState<JobAnswerRecord[]>([]);
   const [revisions, setRevisions] = useState<PreparationRevisionRecord[]>(
     job.revisions ?? [],
+  );
+  const [drafts, setDrafts] = useState<GmailDraftRecord[]>(job.drafts ?? []);
+  const [pendingReplace, setPendingReplace] = useState<{
+    remoteEdited: boolean;
+    revisionChanged: boolean;
+  } | null>(null);
+  const [draftRequestId, setDraftRequestId] = useState<string>(() =>
+    crypto.randomUUID(),
   );
   const [activeRevId, setActiveRevId] = useState<string>(
     job.appliedRevisionId || job.revisions?.[0]?.id || "",
@@ -114,7 +126,10 @@ export function PreparePanel({
         if (cancelled) return;
         setAnswers(data.answers ?? []);
         const revs: PreparationRevisionRecord[] = data.revisions ?? [];
+        const loadedDrafts: GmailDraftRecord[] =
+          data.opportunity?.drafts ?? job.drafts ?? [];
         setRevisions(revs);
+        setDrafts(loadedDrafts);
         setActiveRevId(
           data.opportunity?.appliedRevisionId || revs[0]?.id || "",
         );
@@ -125,6 +140,8 @@ export function PreparePanel({
           ...job,
           appliedRevisionId: data.opportunity?.appliedRevisionId ?? null,
           revisions: revs,
+          drafts: loadedDrafts,
+          threadEvents: data.opportunity?.threadEvents ?? job.threadEvents,
           events: data.opportunity?.events ?? job.events,
         });
       })
@@ -504,6 +521,159 @@ export function PreparePanel({
       };
     });
   };
+
+  const latestDraft =
+    drafts.find(
+      (d) =>
+        d.status === "drafted" ||
+        d.status === "needs_review" ||
+        d.status === "creating" ||
+        d.status === "sent",
+    ) ??
+    drafts[0] ??
+    null;
+
+  async function handleCreateGmailDraft(confirmReplace?: "update" | "new") {
+    if (!activeRevision || busy) return;
+    setError("");
+    setNotice("");
+    setPendingReplace(null);
+
+    if (!fallbackMessages.recipient) {
+      setError(
+        analysis.resolvedRecipient.warning ||
+          "Confirm one valid recipient email before creating a Gmail draft.",
+      );
+      return;
+    }
+
+    if (demo) {
+      const simDraft: GmailDraftRecord = {
+        id: crypto.randomUUID(),
+        opportunityId: job.id,
+        revisionId: activeRevision.id,
+        accountId: gmailAccount?.id || "sample-gmail",
+        clientRequestId: draftRequestId,
+        status: "drafted",
+        recipient: fallbackMessages.recipient,
+        subjectSnapshot: emailSubject,
+        bodySnapshot: emailBody,
+        attachmentFileKey: activeRevision.pdfFileKey,
+        attachmentSha256: activeRevision.pdfSha256,
+        attachmentFilename: `${(job.role || "resume").toLowerCase().replace(/[^a-z0-9]+/g, "-")}-v${activeRevision.revisionNumber}.pdf`,
+        rfcMessageId: `${crypto.randomUUID()}@sample.local`,
+        gmailDraftId: `sample-draft-${activeRevision.revisionNumber}`,
+        gmailMessageId: `sample-msg-${activeRevision.revisionNumber}`,
+        gmailThreadId: `sample-thread-${job.id.slice(0, 8)}`,
+        gmailLink: "https://mail.google.com/",
+        lastError: "",
+        sentMessageId: "",
+        sentAt: null,
+        sentUncertain: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      const nextDrafts = [
+        simDraft,
+        ...drafts.filter((d) => d.status !== "drafted"),
+      ];
+      setDrafts(nextDrafts);
+      onJobUpdated({ ...job, drafts: nextDrafts });
+      setNotice(
+        "Simulated Gmail draft created (sample session — opportunity stays pending).",
+      );
+      return;
+    }
+
+    setBusy(true);
+    try {
+      if (
+        !isLockedSubmitted &&
+        (emailSubject !== activeRevision.emailSubject ||
+          emailBody !== activeRevision.emailBody ||
+          dmBody !== activeRevision.dmBody)
+      ) {
+        const patchRes = await fetch(`/api/revisions/${activeRevision.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ emailSubject, emailBody, dmBody }),
+        });
+        if (!patchRes.ok) {
+          const pErr = await patchRes.json().catch(() => ({}));
+          setError(pErr.message || "Save message edits before creating a draft.");
+          return;
+        }
+        const savedRev = await patchRes.json();
+        setRevisions((cur) =>
+          cur.map((r) => (r.id === savedRev.id ? savedRev : r)),
+        );
+      }
+
+      const res = await fetch("/api/gmail/drafts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          opportunityId: job.id,
+          revisionId: activeRevision.id,
+          accountId: gmailAccount?.id,
+          clientRequestId: draftRequestId,
+          confirmReplace,
+        }),
+      });
+      const result = await res.json();
+      if (res.status === 409 && result.status === "confirm_replace") {
+        setPendingReplace({
+          remoteEdited: Boolean(result.remoteEdited),
+          revisionChanged: Boolean(result.revisionChanged),
+        });
+        return;
+      }
+      if (!res.ok) {
+        if (result.draft) {
+          const nextDrafts = [
+            result.draft,
+            ...drafts.filter((d) => d.id !== result.draft.id),
+          ];
+          setDrafts(nextDrafts);
+          onJobUpdated({ ...job, drafts: nextDrafts });
+        }
+        setError(result.message || "Could not create Gmail draft.");
+        return;
+      }
+
+      const savedDraft = result.draft as GmailDraftRecord;
+      const nextDrafts = [
+        savedDraft,
+        ...drafts.filter((d) => d.id !== savedDraft.id),
+      ];
+      setDrafts(nextDrafts);
+      setDraftRequestId(crypto.randomUUID());
+      onJobUpdated({
+        ...job,
+        drafts: nextDrafts,
+        events: [
+          {
+            label: result.recovered
+              ? "Recovered existing Gmail draft"
+              : `Created Gmail draft (v${activeRevision.revisionNumber})`,
+            createdAt: savedDraft.updatedAt,
+          },
+          ...job.events,
+        ],
+      });
+      setNotice(
+        result.recovered
+          ? "Recovered existing Gmail draft without creating a duplicate."
+          : result.idempotent
+            ? "Gmail draft is already up to date."
+            : "Gmail draft created. Review and send manually in Gmail.",
+      );
+    } catch {
+      setError("Could not reach Gmail draft service. Reconcile or retry.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <Panel wide xl title={`Prepare · ${job.role || "Opportunity"}`} close={onClose}>
@@ -1132,6 +1302,126 @@ export function PreparePanel({
                   <Copy /> Copy DM
                 </button>
               </div>
+
+              {job.channel === "Email" && (
+                <div className="gmailDraftBox">
+                  <div className="profileHeader">
+                    <strong>Gmail draft package</strong>
+                    <span
+                      className={
+                        "pill " +
+                        (latestDraft?.status === "drafted"
+                          ? "green"
+                          : latestDraft?.status === "sent"
+                            ? "blue"
+                            : latestDraft?.status === "needs_review" ||
+                                latestDraft?.status === "failed"
+                              ? "yellow"
+                              : "purple")
+                      }
+                    >
+                      {latestDraft
+                        ? latestDraft.status === "drafted"
+                          ? "Drafted in Gmail"
+                          : latestDraft.status === "sent"
+                            ? "Sent in Gmail"
+                            : latestDraft.status === "needs_review"
+                              ? "Needs review"
+                              : latestDraft.status
+                        : "Not drafted"}
+                    </span>
+                  </div>
+                  <p>
+                    <strong>Account:</strong>{" "}
+                    {demo
+                      ? "sample@applyos.local (simulated)"
+                      : gmailAccount?.status === "connected"
+                        ? gmailAccount.emailAddress
+                        : "Not connected"}{" "}
+                    · <strong>Recipient:</strong>{" "}
+                    {fallbackMessages.recipient || "Unconfirmed"} ·{" "}
+                    <strong>Attachment:</strong>{" "}
+                    {activeRevision
+                      ? `v${activeRevision.revisionNumber} PDF`
+                      : "Generate PDF first"}
+                  </p>
+                  {latestDraft?.lastError && (
+                    <p className="warnText">{latestDraft.lastError}</p>
+                  )}
+                  {pendingReplace && (
+                    <div className="warnBanner">
+                      <AlertTriangle />
+                      <div>
+                        {pendingReplace.remoteEdited
+                          ? "This draft was edited directly in Gmail."
+                          : "Your prepared revision or message changed since the previous draft."}{" "}
+                        Choose how to proceed:
+                        <div className="flex flex-wrap gap-2 mt-2">
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={busy}
+                            onClick={() => handleCreateGmailDraft("update")}
+                          >
+                            Update existing draft
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={busy}
+                            onClick={() => handleCreateGmailDraft("new")}
+                          >
+                            Create new draft
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => setPendingReplace(null)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-2 mt-2">
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={
+                        busy ||
+                        !activeRevision ||
+                        !fallbackMessages.recipient ||
+                        (!demo &&
+                          (gmailAccount?.status !== "connected" ||
+                            !gmailAccount?.draftScopeGranted))
+                      }
+                      onClick={() => handleCreateGmailDraft()}
+                    >
+                      <Mail />
+                      {latestDraft?.status === "needs_review"
+                        ? "Reconcile / Retry draft"
+                        : latestDraft?.status === "drafted"
+                          ? "Sync / Update Gmail draft"
+                          : "Create Gmail draft"}
+                    </button>
+                    {latestDraft?.gmailLink && (
+                      <a
+                        className="btn"
+                        target="_blank"
+                        rel="noreferrer"
+                        href={latestDraft.gmailLink}
+                      >
+                        Open in Gmail <ArrowUpRight />
+                      </a>
+                    )}
+                  </div>
+                  <small className="block mt-1">
+                    Draft creation leaves this opportunity pending. Send manually
+                    from Gmail.
+                  </small>
+                </div>
+              )}
             </div>
 
             {revisions.length > 0 && (

@@ -158,13 +158,18 @@ export function Details({
   busy,
   edit,
   prepare,
+  onCorrectEvent,
   demo = false,
 }: Omit<Props, "change"> & {
   edit: () => void;
   prepare: () => void;
+  onCorrectEvent?: (eventId: string, classification: string) => Promise<void>;
   demo?: boolean;
 }) {
   const revisions = job.revisions ?? [];
+  const drafts = job.drafts ?? [];
+  const threadEvents = job.threadEvents ?? [];
+  const latestDraft = drafts[0] ?? null;
   const [selectedRevisionId, setSelectedRevisionId] = useState<string>(
     job.appliedRevisionId ?? revisions[0]?.id ?? "",
   );
@@ -276,6 +281,99 @@ export function Details({
               </select>
             </label>
           )}
+        </div>
+      )}
+      {latestDraft && (
+        <div className="submittedBox">
+          <div className="profileHeader">
+            <strong>
+              Gmail draft · {latestDraft.status.replace("_", " ")}
+            </strong>
+            {latestDraft.gmailLink && (
+              <a
+                className="btn"
+                target="_blank"
+                rel="noreferrer"
+                href={latestDraft.gmailLink}
+              >
+                Open in Gmail <ArrowUpRight />
+              </a>
+            )}
+          </div>
+          <small>
+            To: {latestDraft.recipient} · Subject: {latestDraft.subjectSnapshot}
+            {latestDraft.attachmentFilename
+              ? ` · ${latestDraft.attachmentFilename}`
+              : ""}
+          </small>
+          {latestDraft.sentUncertain && (
+            <p className="warnText mt-1">
+              Sent match or attachment differed from prepared draft — please
+              review.
+            </p>
+          )}
+          {latestDraft.lastError && (
+            <p className="warnText mt-1">{latestDraft.lastError}</p>
+          )}
+        </div>
+      )}
+      {threadEvents.length > 0 && (
+        <div className="submittedBox">
+          <strong>Gmail thread activity ({threadEvents.length})</strong>
+          <div className="threadEventsList mt-2">
+            {threadEvents.map((ev) => {
+              const cls = ev.userOverride || ev.classification;
+              return (
+                <div key={ev.id} className="threadEventRow">
+                  <div className="profileHeader">
+                    <span
+                      className={
+                        "pill " +
+                        (cls === "human_reply" || cls === "interview"
+                          ? "green"
+                          : cls === "rejection"
+                            ? "purple"
+                            : cls === "bounce"
+                              ? "yellow"
+                              : "blue")
+                      }
+                    >
+                      {cls.replace("_", " ")}
+                      {ev.uncertain ? " (uncertain)" : ""}
+                      {ev.attachmentChanged ? " · attachment changed" : ""}
+                    </span>
+                    <small>
+                      {new Date(ev.internalDate).toLocaleString("en-IN")}
+                    </small>
+                  </div>
+                  <small className="block mt-1">
+                    {ev.direction === "outgoing"
+                      ? `To ${ev.toAddress}`
+                      : `From ${ev.fromAddress}`}{" "}
+                    · {ev.subject}
+                  </small>
+                  {ev.snippet && <p className="mt-1">{ev.snippet}</p>}
+                  {onCorrectEvent && !demo && ev.direction === "incoming" && (
+                    <label className="mt-2">
+                      Classification
+                      <select
+                        value={cls}
+                        disabled={busy}
+                        onChange={(e) => onCorrectEvent(ev.id, e.target.value)}
+                      >
+                        <option value="human_reply">Human reply</option>
+                        <option value="interview">Interview</option>
+                        <option value="rejection">Rejection (counts as reply)</option>
+                        <option value="auto_ack">Automated acknowledgement</option>
+                        <option value="ooo">Out of office</option>
+                        <option value="bounce">Bounce / delivery failure</option>
+                      </select>
+                    </label>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
       {job.post && <div className="raw">{job.post}</div>}

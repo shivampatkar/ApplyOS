@@ -1090,8 +1090,124 @@ dialog.wide.xl {
   .profileGrid2,
   .diffCols,
   .checksGrid,
-  .factsGrid {
+  .factsGrid,
+  .metricsStrip {
     grid-template-columns: 1fr;
+  }
+}
+.gmailBar {
+  margin-top: 18px;
+  padding: 16px 18px;
+  display: grid;
+  gap: 12px;
+}
+.gmailTop {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.gmailStatus,
+.gmailActions,
+.scopeBadges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.gmailStatus .pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.gmailStatus .pill svg {
+  width: 14px;
+  height: 14px;
+}
+.autoSyncToggle {
+  font-size: 13px;
+  padding-inline: 6px;
+}
+.scopeBox {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: light-dark(#faf8f3, #171922);
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+.metricsStrip {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+}
+.metricChip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: light-dark(#faf8f3, #171922);
+  font-size: 12px;
+}
+.metricChip strong {
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.metricChip.active {
+  border-color: var(--action);
+  background: light-dark(#e6eaff, #2b3047);
+}
+.metricChip.static {
+  cursor: default;
+}
+.gmailDraftBox {
+  margin-top: 14px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: light-dark(#faf8f3, #171922);
+  display: grid;
+  gap: 8px;
+}
+.threadEventsList {
+  display: grid;
+  gap: 10px;
+}
+.threadEventRow {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px;
+  background: light-dark(#faf8f3, #171922);
+}
+.jobCell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.jobCell .job {
+  flex: 1;
+}
+.batchCheck {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--action);
+  flex: none;
+  cursor: pointer;
+}
+.batchRow {
+  display: grid;
+  gap: 6px;
+}
+@media (max-width: 767px) {
+  .metricsStrip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 @media (max-width: 1150px) {

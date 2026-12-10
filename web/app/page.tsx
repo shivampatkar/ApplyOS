@@ -34,15 +34,21 @@ import {
 } from "lucide-react";
 import {
   channels,
+  computeDashboardMetrics,
   empty,
+  hasBounce,
   pendingStatus,
   statuses,
   submitted,
   validate,
+  type GmailAccountSummary,
+  type GmailDraftRecord,
   type Job,
   type ProfileData,
 } from "./model";
+import { BatchDraftModal } from "./BatchDraftModal";
 import { Details, Editor, Panel, Destination } from "./Detail";
+import { GmailBar } from "./GmailBar";
 import { ImportPosts } from "./ImportPosts";
 import { PreparePanel } from "./PreparePanel";
 import { ProfileView } from "./ProfileView";
@@ -200,6 +206,12 @@ export default function Dashboard() {
   const [preparingJob, setPreparingJob] = useState<Job | null>(null);
   const [editing, setEditing] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [gmailAccount, setGmailAccount] = useState<GmailAccountSummary | null>(null);
+  const [credentialsConfigured, setCredentialsConfigured] = useState(false);
+  const [demoGmailAccount, setDemoGmailAccount] = useState<GmailAccountSummary | null>(null);
+  const [autoSync, setAutoSync] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [batchDrafting, setBatchDrafting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [loadState, setLoadState] = useState("Loading…");
@@ -208,9 +220,10 @@ export default function Dashboard() {
   async function load() {
     setLoadState("Loading…");
     try {
-      const [jobsRes, profileRes] = await Promise.all([
+      const [jobsRes, profileRes, gmailRes] = await Promise.all([
         fetch("/api/jobs"),
         fetch("/api/profile"),
+        fetch("/api/gmail/status"),
       ]);
       if (!jobsRes.ok) throw new Error();
       setJobs(await jobsRes.json());
@@ -219,6 +232,11 @@ export default function Dashboard() {
         setProfile(p.data ?? emptyProfile());
         setProfileVersion(p.version ?? 0);
       }
+      if (gmailRes.ok) {
+        const g = await gmailRes.json();
+        setGmailAccount(g.activeAccount ?? null);
+        setCredentialsConfigured(Boolean(g.credentialsConfigured));
+      }
       setLoadState("");
     } catch {
       setLoadState("Could not load your workspace.");
@@ -226,6 +244,23 @@ export default function Dashboard() {
   }
   useEffect(() => {
     load();
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const gStatus = params.get("gmail");
+      const gError = params.get("gmail_error");
+      if (gStatus === "connected") {
+        setToast({ text: "Gmail connected" });
+      } else if (gStatus === "connected_without_tracking") {
+        setToast({
+          text: "Gmail drafts connected (mailbox tracking declined — manual mode active)",
+        });
+      } else if (gError) {
+        setError(decodeURIComponent(gError));
+      }
+      if (gStatus || gError) {
+        window.history.replaceState({}, "", window.location.pathname);
+      }
+    } catch {}
     function keys(e: KeyboardEvent) {
       if (e.key === "Escape") setMobile(false);
       if ((e.ctrlKey || e.metaKey) && e.key === "k") {
@@ -241,22 +276,44 @@ export default function Dashboard() {
     const timer = setTimeout(() => setToast(null), 6000);
     return () => clearTimeout(timer);
   }, [toast]);
+  useEffect(() => {
+    if (
+      demo ||
+      !autoSync ||
+      gmailAccount?.status !== "connected" ||
+      !gmailAccount.trackingScopeGranted
+    ) {
+      return;
+    }
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        handleGmailSync(false, true);
+      }
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [demo, autoSync, gmailAccount?.id, gmailAccount?.status, gmailAccount?.trackingScopeGranted]);
   const records = demo ?? jobs;
   const active = records.filter((j) => !j.archived);
-  const counts = cardFilters.map(
-    (s) =>
-      active.filter((j) =>
-        s === "All submitted" ? submitted(j) : j.status === s,
-      ).length,
-  );
+  const metrics = computeDashboardMetrics(records);
+  const counts = [
+    metrics.readyRemaining,
+    metrics.needsDetails,
+    metrics.submitted,
+    metrics.humanReplies,
+  ];
   const filtered = records.filter((j) => {
     if (j.archived !== (view === "Archive")) return false;
     if (view === "Queue" && submitted(j)) return false;
     if (view === "Applications" && !submitted(j)) return false;
-    if (
-      status === "All submitted" ? !submitted(j) : status && j.status !== status
-    )
+    if (status === "All submitted") {
+      if (!submitted(j)) return false;
+    } else if (status === "Awaiting reply") {
+      if (j.status !== "Applied" || hasBounce(j)) return false;
+    } else if (status === "Bounces") {
+      if (!hasBounce(j)) return false;
+    } else if (status && j.status !== status) {
       return false;
+    }
     if ((channel && channel !== j.channel) || (role && role !== j.role))
       return false;
     return [j.role, j.company, j.post, j.destination, j.source]
@@ -315,7 +372,13 @@ export default function Dashboard() {
         const res = await fetch("/api/jobs", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...row, events: undefined, revisions: undefined }),
+          body: JSON.stringify({
+            ...row,
+            events: undefined,
+            revisions: undefined,
+            drafts: undefined,
+            threadEvents: undefined,
+          }),
         });
         const result = await res.json();
         if (!res.ok) {
@@ -384,10 +447,177 @@ export default function Dashboard() {
     setToast(null);
     setPreparingJob(null);
     setJob(null);
+    setBatchDrafting(false);
+    setSelectedIds([]);
     setDemo(demo ? null : samples());
     setDemoProfile(demo ? null : sampleProfile());
+    setDemoGmailAccount(
+      demo
+        ? null
+        : {
+            id: "sample-gmail",
+            emailAddress: "sample@applyos.local",
+            status: "connected",
+            draftScopeGranted: true,
+            trackingScopeGranted: true,
+            historyId: "100",
+            lastSyncedAt: new Date().toISOString(),
+            lastSyncError: "",
+            syncFailureCount: 0,
+            nextRetryAt: null,
+            credentialsConfigured: true,
+          },
+    );
     navigate("Overview");
   }
+  async function handleGmailConnect(mode: "compose" | "tracking") {
+    if (demo) {
+      setDemoGmailAccount((cur) => ({
+        id: "sample-gmail",
+        emailAddress: "sample@applyos.local",
+        status: "connected",
+        draftScopeGranted: true,
+        trackingScopeGranted:
+          mode === "tracking" ? true : Boolean(cur?.trackingScopeGranted),
+        historyId: "100",
+        lastSyncedAt: new Date().toISOString(),
+        lastSyncError: "",
+        syncFailureCount: 0,
+        nextRetryAt: null,
+        credentialsConfigured: true,
+      }));
+      setToast({
+        text:
+          mode === "tracking"
+            ? "Sample mailbox tracking enabled"
+            : "Sample Gmail connected",
+      });
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch("/api/gmail/connect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode,
+          loginHint: gmailAccount?.emailAddress,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.authUrl) {
+        setError(data.message || "Could not start Gmail sign-in.");
+        return;
+      }
+      window.location.href = data.authUrl;
+    } catch {
+      setError("Could not start Gmail sign-in.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function handleGmailDisconnect(accountId: string) {
+    if (demo) {
+      setDemoGmailAccount((cur) =>
+        cur ? { ...cur, status: "disconnected" } : null,
+      );
+      setToast({ text: "Sample Gmail disconnected" });
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch("/api/gmail/disconnect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accountId }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        setError(d.message || "Could not disconnect Gmail.");
+        return;
+      }
+      setAutoSync(false);
+      await load();
+      setToast({ text: "Gmail disconnected. Manual tracking remains active." });
+    } catch {
+      setError("Could not disconnect Gmail.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function handleGmailSync(forceFullResync = false, respectBackoff = false) {
+    if (demo) {
+      setDemoGmailAccount((cur) =>
+        cur ? { ...cur, lastSyncedAt: new Date().toISOString() } : cur,
+      );
+      setToast({ text: "Sample Gmail synced (no new external changes)" });
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch("/api/gmail/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          accountId: gmailAccount?.id,
+          forceFullResync,
+          respectBackoff,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.message || "Could not sync Gmail.");
+        return;
+      }
+      await load();
+      const first = data.results?.[0];
+      if (first?.synced) {
+        setToast({
+          text: `Synced Gmail · ${first.sentConfirmed} sent, ${first.repliesDetected} replies, ${first.bouncesDetected} bounces`,
+        });
+      } else if (first?.skippedReason && !respectBackoff) {
+        setError(first.skippedReason);
+      }
+    } catch {
+      if (!respectBackoff) setError("Could not sync Gmail. Retry when online.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function handleCorrectThreadEvent(
+    eventId: string,
+    classification: string,
+  ) {
+    if (busy || demo) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/gmail/events/${eventId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ classification }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        setError(d.message || "Could not update classification.");
+        return;
+      }
+      await load();
+      if (job) {
+        const refreshed = (await (await fetch("/api/jobs")).json()) as Job[];
+        setJob(refreshed.find((j) => j.id === job.id) ?? null);
+      }
+      setToast({ text: "Classification updated" });
+    } catch {
+      setError("Could not update classification.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const activeGmailAccount = demo ? demoGmailAccount : gmailAccount;
   const activeProfile = demo ? (demoProfile ?? sampleProfile()) : profile;
   const profileDisplayName = activeProfile.contact.fullName || "Your profile";
   const initials =
@@ -575,6 +805,24 @@ export default function Dashboard() {
               ))}
             </div>
           )}
+          <GmailBar
+            account={activeGmailAccount}
+            credentialsConfigured={credentialsConfigured}
+            metrics={metrics}
+            demo={!!demo}
+            busy={busy}
+            autoSync={autoSync}
+            activeFilter={status}
+            onToggleAutoSync={setAutoSync}
+            onConnect={handleGmailConnect}
+            onDisconnect={handleGmailDisconnect}
+            onSync={handleGmailSync}
+            onOpenBatch={() => setBatchDrafting(true)}
+            onFilterMetric={(nextFilter) =>
+              setStatus(status === nextFilter ? "" : nextFilter)
+            }
+            selectedCount={selectedIds.length}
+          />
           <div className="toolbar">
             <h2>
               {view === "Overview"
@@ -605,6 +853,8 @@ export default function Dashboard() {
               >
                 <option value="">All statuses</option>
                 {view === "Overview" && <option>All submitted</option>}
+                <option value="Awaiting reply">Awaiting reply</option>
+                <option value="Bounces">Bounces</option>
                 {statuses
                   .filter((_, i) =>
                     view === "Queue"
@@ -615,7 +865,7 @@ export default function Dashboard() {
                   )
                   .map((s) => (
                     <option key={s} value={s}>
-                      {s === "Applied" ? "Awaiting reply" : s}
+                      {s === "Applied" ? "Submitted (all)" : s}
                     </option>
                   ))}
               </select>
@@ -703,21 +953,41 @@ export default function Dashboard() {
                   const Icon = methods[channels.indexOf(j.channel)];
                   const name =
                     j.company || j.role || j.post || j.source || j.destination;
+                  const canSelectBatch =
+                    !submitted(j) && !j.archived && j.channel === "Email";
+                  const isChecked = selectedIds.includes(j.id);
                   return (
                     <div className="row" key={j.id}>
-                      <button className="job" onClick={() => open(j)}>
-                        <b className={cards[name.charCodeAt(0) % 4].color}>
-                          {name[0].toUpperCase()}
-                        </b>
-                        <span>
-                          <span className="roleName">
-                            {j.role || j.post || "Saved link"}
+                      <div className="jobCell">
+                        {canSelectBatch && (
+                          <input
+                            type="checkbox"
+                            className="batchCheck"
+                            aria-label={`Select ${name} for batch draft`}
+                            checked={isChecked}
+                            onChange={(e) =>
+                              setSelectedIds((cur) =>
+                                e.target.checked
+                                  ? [...cur, j.id]
+                                  : cur.filter((id) => id !== j.id),
+                              )
+                            }
+                          />
+                        )}
+                        <button className="job" onClick={() => open(j)}>
+                          <b className={cards[name.charCodeAt(0) % 4].color}>
+                            {name[0].toUpperCase()}
+                          </b>
+                          <span>
+                            <span className="roleName">
+                              {j.role || j.post || "Saved link"}
+                            </span>
+                            <small>
+                              {j.company || j.source || "Company unspecified"}
+                            </small>
                           </span>
-                          <small>
-                            {j.company || j.source || "Company unspecified"}
-                          </small>
-                        </span>
-                      </button>
+                        </button>
+                      </div>
                       <span className="method">
                         <Icon />
                         {j.channel}
@@ -823,6 +1093,7 @@ export default function Dashboard() {
               save={save}
               busy={busy}
               demo={!!demo}
+              onCorrectEvent={handleCorrectThreadEvent}
               edit={() => setEditing(true)}
               prepare={() => {
                 setPreparingJob(job);
@@ -837,6 +1108,7 @@ export default function Dashboard() {
         <PreparePanel
           job={preparingJob}
           profile={activeProfile}
+          gmailAccount={activeGmailAccount}
           demo={!!demo}
           onClose={() => setPreparingJob(null)}
           onProfileUpdated={(next, nextVersion) => {
@@ -863,6 +1135,36 @@ export default function Dashboard() {
               ...targetJob,
               status: "Applied",
               appliedRevisionId: revisionId,
+            });
+          }}
+        />
+      )}
+      {batchDrafting && (
+        <BatchDraftModal
+          jobs={
+            selectedIds.length > 0
+              ? active.filter((j) => selectedIds.includes(j.id))
+              : active.filter((j) => !submitted(j) && j.channel === "Email")
+          }
+          account={activeGmailAccount}
+          demo={!!demo}
+          onClose={() => setBatchDrafting(false)}
+          onDraftsCreated={(created: GmailDraftRecord[]) => {
+            const byOpp = new Map(created.map((d) => [d.opportunityId, d]));
+            const updateList = (list: Job[]) =>
+              list.map((j) => {
+                const d = byOpp.get(j.id);
+                if (!d) return j;
+                return {
+                  ...j,
+                  drafts: [d, ...(j.drafts ?? []).filter((x) => x.id !== d.id)],
+                };
+              });
+            if (demo) setDemo((cur) => (cur ? updateList(cur) : cur));
+            else setJobs(updateList);
+            setSelectedIds([]);
+            setToast({
+              text: `${created.length} Gmail draft${created.length === 1 ? "" : "s"} created`,
             });
           }}
         />
