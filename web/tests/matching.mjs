@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { preview, defaults, duplicate } from "../app/matching.ts";
+import { preview, defaults, duplicate, reviewImportedDestination } from "../app/matching.ts";
 
 const parse = (post, settings = {}) =>
   preview(post, { ...defaults, ...settings }, "2026-12-09");
@@ -77,4 +77,24 @@ test("different inline roles use their own contacts", () => {
     rows.map((r) => r.fields.destination),
     ["jobs@one.test", "jobs@two.test"],
   );
+});
+
+test("a sibling's destination never makes a contactless opening ready", () => {
+  const front = "Frontend Developer — 0-2 years";
+  for (const contact of ["backend@acme.test", "DM https://linkedin.com/in/backend", "Apply https://jobs.test/backend"]) {
+    const back = "Backend Developer — 0-2 years — " + contact;
+    for (const raw of [front + "\n" + back, back + "\n" + front, front + " | " + back]) {
+      const rows = parse(raw);
+      const missing = rows.find(row => row.fields.role === "Frontend Developer");
+      const owner = rows.find(row => row.fields.role === "Backend Developer");
+      assert.equal(missing.fields.destination, "");
+      assert.equal(missing.decision, "Review");
+      assert.equal(owner.fields.destination, contact.split(" ").at(-1));
+      const legacy = { ...missing.fields, destination: owner.fields.destination,
+        status: "Ready", events: [{label:"Imported from hiring post"}] };
+      assert.equal(reviewImportedDestination(legacy).destination, "");
+      assert.equal(reviewImportedDestination({...legacy,status:"Applied"}).destination, legacy.destination);
+      assert.equal(reviewImportedDestination({...legacy,events:[{label:"Added to queue"}]}).destination, legacy.destination);
+    }
+  }
 });

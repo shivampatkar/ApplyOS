@@ -473,6 +473,27 @@ test("Fix 1: recipient resolution handles ambiguous, skipped, confirmed, single,
   );
 });
 
+test("a missing role contact requires confirmation even on previously imported openings", () => {
+  const profile = sampleProfile();
+  const front = "Frontend Developer — 0-2 years";
+  const back = "Backend Developer — 0-2 years — backend@acme.test";
+  for (const post of [front + "\n" + back, back + "\n" + front, front + " | " + back]) {
+    for (const destination of ["", "backend@acme.test"]) {
+      const job = makeJob({ role:"Frontend Developer", channel:"Email", post, destination,
+        events:[{label:"Imported from hiring post"}] });
+      const analysis = analyzePreparation(job,profile,[]);
+      assert.deepEqual(analysis.candidateEmails, []);
+      assert.equal(analysis.resolvedRecipient.value, "");
+      assert.ok(analysis.missingRequiredSteps.some(step=>step.includes("recipient")));
+      const answers = [{key:"recipientEmail", status:"answered",value:"front@acme.test",scope:"job"}];
+      assert.equal(analyzePreparation(job,profile,answers).resolvedRecipient.value, "front@acme.test");
+    }
+  }
+  const shared = makeJob({ role:"Frontend Developer",channel:"Email", destination:"",
+    post:front+"\nBackend Developer — 0-2 years\nPlease email jobs@acme.test" });
+  assert.equal(analyzePreparation(shared,profile,[]).resolvedRecipient.value,"jobs@acme.test");
+});
+
 test("Fix 2: reusable profile facts appear once when requested, yield to job overrides, and honor skips", () => {
   const profile = sampleProfile();
   profile.facts.noticePeriod = {

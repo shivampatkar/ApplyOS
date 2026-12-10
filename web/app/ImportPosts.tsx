@@ -122,7 +122,7 @@ export function ImportPosts({ records, demo, fresh, onSaved, close }: Props) {
     setBusy(true);
     const added: Job[] = [];
     const failures = new Map<string, string>();
-    for (const { job } of selected) {
+    for (const { job, edited } of selected) {
       try {
         const issue = validate(job);
         if (issue) {
@@ -141,7 +141,7 @@ export function ImportPosts({ records, demo, fresh, onSaved, close }: Props) {
         const response = await fetch("/api/jobs", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...job, imported: true }),
+          body: JSON.stringify({ ...job, imported: true, reviewedDestination: edited }),
         });
         const result = await response.json();
         if (response.ok) added.push(result);

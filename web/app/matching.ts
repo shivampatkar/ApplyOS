@@ -92,7 +92,7 @@ function openings(post: string, rules: Rules) {
     }
     const separate =
       matches.length > 1 &&
-      /\d\s*(?:yrs?|years?|yoe)|@|https?:/i.test(
+      /\d\s*(?:yrs?|years?|yoe)|@|https?:|\|/i.test(
         line.slice(0, matches.at(-1)!.index),
       );
     for (const [i, match] of matches.entries()) {
@@ -111,7 +111,20 @@ function openings(post: string, rules: Rules) {
         text: post,
       },
     ];
-  return parts.map((part) => ({ ...part, text: header + "\n" + part.text }));
+  // A standalone call to apply after a list can serve all openings. A
+  // contact on a role heading belongs only to that role.
+  const last = parts.at(-1)!;
+  const [heading, ...footer] = last.text.split("\n");
+  const shared = hasDestination(heading)
+    ? []
+    : footer.filter((line) =>
+        /^\s*(?:please\s+)?(?:apply|how to apply|send|email|e-mail|dm|contact|submit|for (?:all|both) roles)\b/i.test(line),
+      );
+  return parts.map((part) => {
+    const text = header + "\n" + part.text;
+    if (part === last || hasDestination(text)) return { role: part.role, text };
+    return { role: part.role, text: [text, ...shared].join("\n") };
+  });
 }
 
 function unique(values: string[]) {
@@ -146,13 +159,54 @@ function contacts(text: string) {
   };
 }
 
+function hasDestination(text: string) {
+  const { emails, profiles, forms } = contacts(text);
+  return Boolean(emails.length || profiles.length || forms.length);
+}
+
+export function openingContactText(post: string, role: string, fallback: string) {
+  let parts: ReturnType<typeof openings>;
+  try {
+    parts = openings(post, defaults);
+  } catch (error) {
+    if (error instanceof RangeError) return "";
+    throw error;
+  }
+  if (parts.length < 2) return fallback;
+  const selected = parts.filter(
+    (part) => normalize(part.role) === normalize(role),
+  );
+  return selected.length === 1 ? selected[0].text : "";
+}
+
+// Older imports could copy a sibling's destination. Keep historical data
+// intact and require review before using that address on a pending opening.
+export function reviewImportedDestination<T extends Fields & {
+  events: { label: string }[];
+  status: string;
+}>(job: T): T {
+  if (
+    !job.destination ||
+    !["Ready", "Needs details"].includes(job.status) ||
+    !job.events.some((e) => e.label === "Imported from hiring post") ||
+    job.events.some((e) => e.label === "Edited details")
+  ) return job;
+  const scoped = openingContactText(job.post, job.role, job.post);
+  if (scoped === job.post) return job;
+  function containsDestination(text: string) {
+    const { emails, profiles, forms } = contacts(text);
+    return [...emails, ...profiles, ...forms].some(value =>
+      value.toLowerCase() === job.destination.toLowerCase());
+  }
+  if (containsDestination(job.post) && !containsDestination(scoped))
+    return { ...job, destination: "", status: "Needs details" };
+  return job;
+}
+
 function route(text: string, post: string, reasons: string[]) {
   const all = contacts(post);
-  const local = contacts(text);
-  const own =
-    local.emails.length || local.forms.length || local.profiles.length;
-  const { forms, emails, profiles } = own ? local : all;
-  const instructions = own ? text : post;
+  const { forms, emails, profiles } = contacts(text);
+  const instructions = text;
   const formOnly =
     /\b(?:form|link|portal)\s+only|only (?:via|through|using|on) (?:the |this )?(?:form|link|portal)/i.test(
       instructions,
@@ -186,8 +240,17 @@ function route(text: string, post: string, reasons: string[]) {
     )
   )
     reasons.push("Confirm the application link");
-  const [channel, destination] =
-    options.length === 1 ? options[0] : ["Other", ""];
+  if (
+    !options.length &&
+    all.emails.length &&
+    !all.forms.length &&
+    !all.profiles.length &&
+    !/\bno e-?mails?\b/i.test(text)
+  ) {
+    options.push(["Email", ""]);
+    reasons.push("Confirm the recipient for this role");
+  }
+  const [channel, destination] = options.length === 1 ? options[0] : ["Other", ""];
   if (!destination && options.length <= 1 && reasons.length === 0)
     reasons.push("Add application details");
   if (

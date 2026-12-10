@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { db, apiError, checkOrigin, isUuid } from "../../lib/db";
-import { duplicate } from "../../matching";
+import { duplicate, reviewImportedDestination } from "../../matching";
 import {
   empty,
   validate,
@@ -20,7 +20,7 @@ export async function GET() {
     include,
     orderBy: { createdAt: "desc" },
   });
-  return Response.json(jobs, { headers: { "Cache-Control": "no-store" } });
+  return Response.json(jobs.map(reviewImportedDestination), { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(request: Request) {
@@ -60,7 +60,9 @@ export async function POST(request: Request) {
             events: {
               create: {
                 label:
-                  body.imported === true
+                  body.imported === true && body.reviewedDestination === true
+                    ? "Imported with reviewed destination"
+                    : body.imported === true
                     ? "Imported from hiring post"
                     : "Added to queue",
               },
@@ -165,7 +167,7 @@ export async function POST(request: Request) {
       return { job };
     });
     if ("error" in outcome) return outcome.error;
-    return Response.json(outcome.job);
+    return Response.json(reviewImportedDestination(outcome.job));
   } catch (e) {
     if (
       e instanceof Prisma.PrismaClientKnownRequestError &&

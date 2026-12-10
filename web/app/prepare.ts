@@ -5,6 +5,7 @@ import {
   type ProfileData,
   type TailoredSelection,
 } from "./model.ts";
+import { openingContactText, reviewImportedDestination } from "./matching.ts";
 
 export type EvidenceMatch = {
   term: string;
@@ -530,21 +531,21 @@ export function analyzePreparation(
   };
 
   const requiredSubject = extractRequiredSubject(effectiveScopedPost);
-  const scopedContacts = extractContactsFromText(effectiveScopedPost);
-  const allContacts = extractContactsFromText(job.post);
-  const candidateEmails = scopedContacts.emails.length
-    ? scopedContacts.emails
-    : allContacts.emails;
-  const candidateProfiles = scopedContacts.profiles.length
-    ? scopedContacts.profiles
-    : allContacts.profiles;
+  const contactText = openingContactText(
+    job.post,
+    job.role,
+    split.otherRolesInPost.length && split.scopedPost === job.post ? "" : split.scopedPost,
+  );
+  const { emails: candidateEmails, profiles: candidateProfiles } =
+    extractContactsFromText(contactText);
+  const reviewedJob = reviewImportedDestination(job);
 
   const recipientKey =
     job.channel === "DM" ? "recipientProfile" : "recipientEmail";
   const resolvedRecipient =
     job.channel === "Email" || job.channel === "DM"
       ? resolveRecipientDecision(
-          job,
+          reviewedJob,
           job.channel === "Email" ? candidateEmails : candidateProfiles,
           answerMap.get(recipientKey),
         )
@@ -746,7 +747,7 @@ export function analyzePreparation(
 
   if (
     (job.channel === "Email" || job.channel === "DM") &&
-    !job.destination.trim() &&
+    !reviewedJob.destination.trim() &&
     resolvedRecipient.status !== "inferred"
   ) {
     const candidates =
