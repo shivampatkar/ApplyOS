@@ -24,6 +24,8 @@ model Opportunity {
   events            Event[]
   answers           JobAnswer[]
   revisions         PreparationRevision[]
+  drafts            GmailDraft[]
+  threadEvents      GmailThreadEvent[]
 }
 
 model Event {
@@ -85,6 +87,88 @@ model PreparationRevision {
   dmEdited              Boolean     @default(false)
   firstSubmittedAt      DateTime?
   createdAt             DateTime    @default(now())
+  drafts                GmailDraft[]
 
   @@index([opportunityId])
+}
+
+model GmailAccount {
+  id                   String             @id
+  emailAddress         String             @unique
+  status               String
+  draftScopeGranted    Boolean            @default(false)
+  trackingScopeGranted Boolean            @default(false)
+  historyId            String             @default("")
+  lastSyncedAt         DateTime?
+  lastSyncError        String             @default("")
+  syncFailureCount     Int                @default(0)
+  nextRetryAt          DateTime?
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+  drafts               GmailDraft[]
+  threadEvents         GmailThreadEvent[]
+}
+
+model GmailDraft {
+  id                 String              @id
+  opportunityId      String
+  opportunity        Opportunity         @relation(fields: [opportunityId], references: [id])
+  revisionId         String
+  revision           PreparationRevision @relation(fields: [revisionId], references: [id])
+  accountId          String
+  account            GmailAccount        @relation(fields: [accountId], references: [id])
+  clientRequestId    String
+  status             String
+  recipient          String
+  subjectSnapshot    String
+  bodySnapshot       String
+  attachmentFileKey  String              @default("")
+  attachmentSha256   String              @default("")
+  attachmentFilename String              @default("")
+  rfcMessageId       String
+  gmailDraftId       String?
+  gmailMessageId     String              @default("")
+  gmailThreadId      String              @default("")
+  gmailLink          String              @default("")
+  lastError          String              @default("")
+  gmailModifiedAt    DateTime?
+  sentMessageId      String              @default("")
+  sentAt             DateTime?
+  sentUncertain      Boolean             @default(false)
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  threadEvents       GmailThreadEvent[]
+
+  @@unique([opportunityId, clientRequestId])
+  @@unique([accountId, gmailDraftId])
+  @@index([opportunityId])
+  @@index([accountId, gmailThreadId])
+}
+
+model GmailThreadEvent {
+  id                String       @id
+  accountId         String
+  account           GmailAccount @relation(fields: [accountId], references: [id])
+  opportunityId     String?
+  opportunity       Opportunity? @relation(fields: [opportunityId], references: [id])
+  draftId           String?
+  draft             GmailDraft?  @relation(fields: [draftId], references: [id])
+  gmailMessageId    String
+  gmailThreadId     String
+  direction         String
+  fromAddress       String
+  toAddress         String
+  subject           String
+  snippet           String
+  classification    String
+  userOverride      String       @default("")
+  uncertain         Boolean      @default(false)
+  attachmentSha256  String       @default("")
+  attachmentChanged Boolean      @default(false)
+  internalDate      DateTime
+  createdAt         DateTime     @default(now())
+
+  @@unique([accountId, gmailMessageId])
+  @@index([opportunityId])
+  @@index([accountId, gmailThreadId])
 }

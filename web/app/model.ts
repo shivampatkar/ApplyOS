@@ -163,6 +163,97 @@ export type PreparationRevisionRecord = {
   createdAt: string;
 };
 
+export type GmailAccountSummary = {
+  id: string;
+  emailAddress: string;
+  status: "connected" | "needs_reconnect" | "disconnected";
+  draftScopeGranted: boolean;
+  trackingScopeGranted: boolean;
+  historyId: string;
+  lastSyncedAt: string | null;
+  lastSyncError: string;
+  syncFailureCount: number;
+  nextRetryAt: string | null;
+  credentialsConfigured?: boolean;
+};
+
+export type GmailDraftRecord = {
+  id: string;
+  opportunityId: string;
+  revisionId: string;
+  accountId: string;
+  clientRequestId: string;
+  status:
+    | "creating"
+    | "drafted"
+    | "needs_review"
+    | "failed"
+    | "deleted_remote"
+    | "sent"
+    | "superseded";
+  recipient: string;
+  subjectSnapshot: string;
+  bodySnapshot: string;
+  attachmentFileKey: string;
+  attachmentSha256: string;
+  attachmentFilename: string;
+  rfcMessageId: string;
+  gmailDraftId: string | null;
+  gmailMessageId: string;
+  gmailThreadId: string;
+  gmailLink: string;
+  lastError: string;
+  sentMessageId: string;
+  sentAt: string | null;
+  sentUncertain: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type GmailThreadEventClassification =
+  | "sent_confirmed"
+  | "sent_uncertain"
+  | "human_reply"
+  | "interview"
+  | "rejection"
+  | "auto_ack"
+  | "ooo"
+  | "bounce"
+  | "self_outgoing"
+  | "unmatched";
+
+export type GmailThreadEventRecord = {
+  id: string;
+  accountId: string;
+  opportunityId: string | null;
+  draftId: string | null;
+  gmailMessageId: string;
+  gmailThreadId: string;
+  direction: "outgoing" | "incoming";
+  fromAddress: string;
+  toAddress: string;
+  subject: string;
+  snippet: string;
+  classification: GmailThreadEventClassification;
+  userOverride: string;
+  uncertain: boolean;
+  attachmentSha256: string;
+  attachmentChanged: boolean;
+  internalDate: string;
+  createdAt: string;
+};
+
+export type DashboardMetrics = {
+  readyRemaining: number;
+  needsDetails: number;
+  submitted: number;
+  humanReplies: number;
+  bounces: number;
+  awaitingReply: number;
+  emailDrafts: number;
+  sentEmails: number;
+};
+
 export type Job = Fields & {
   id: string;
   version: number;
@@ -172,6 +263,8 @@ export type Job = Fields & {
   appliedRevisionId?: string | null;
   events: { label: string; createdAt: string }[];
   revisions?: PreparationRevisionRecord[];
+  drafts?: GmailDraftRecord[];
+  threadEvents?: GmailThreadEventRecord[];
 };
 
 export function validUrl(s: string) {
@@ -216,4 +309,70 @@ export function pendingStatus(job: Fields) {
 
 export function submitted(job: Job) {
   return job.status === "Applied" || job.status === "Replied";
+}
+
+export function effectiveEventClass(event: GmailThreadEventRecord): string {
+  return event.userOverride || event.classification;
+}
+
+export function isHumanReplyClass(cls: string): boolean {
+  return cls === "human_reply" || cls === "interview" || cls === "rejection";
+}
+
+export function hasBounce(job: Job): boolean {
+  if (!job.threadEvents?.length) return false;
+  const hasHumanReply = job.threadEvents.some((e) =>
+    isHumanReplyClass(effectiveEventClass(e)),
+  );
+  if (hasHumanReply || job.status === "Replied") return false;
+  return job.threadEvents.some((e) => effectiveEventClass(e) === "bounce");
+}
+
+export function computeDashboardMetrics(jobs: Job[]): DashboardMetrics {
+  let readyRemaining = 0;
+  let needsDetails = 0;
+  let submittedCount = 0;
+  let humanReplies = 0;
+  let bounces = 0;
+  let awaitingReply = 0;
+  let emailDrafts = 0;
+  let sentEmails = 0;
+
+  for (const job of jobs) {
+    if (job.archived) continue;
+    const isSub = submitted(job);
+    if (!isSub) {
+      if (job.status === "Ready") readyRemaining++;
+      else if (job.status === "Needs details") needsDetails++;
+      if (job.drafts?.some((d) => d.status === "drafted")) {
+        emailDrafts++;
+      }
+    } else {
+      submittedCount++;
+      if (job.status === "Replied") {
+        humanReplies++;
+      } else if (hasBounce(job)) {
+        bounces++;
+      } else {
+        awaitingReply++;
+      }
+      if (
+        job.channel === "Email" ||
+        job.drafts?.some((d) => d.status === "sent")
+      ) {
+        sentEmails++;
+      }
+    }
+  }
+
+  return {
+    readyRemaining,
+    needsDetails,
+    submitted: submittedCount,
+    humanReplies,
+    bounces,
+    awaitingReply,
+    emailDrafts,
+    sentEmails,
+  };
 }
