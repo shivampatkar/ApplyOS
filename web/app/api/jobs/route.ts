@@ -91,55 +91,81 @@ export async function POST(request: Request) {
       const job = await create(db);
       return Response.json(job);
     }
-    const previous = await db.opportunity.findUnique({ where: { id } });
-    if (!previous || previous.version !== version)
-      return error(
-        "This record changed. Refresh to see the latest version.",
-        409,
-      );
-    if (!statuses.includes(body.status) || typeof body.archived !== "boolean")
-      return error("Invalid state");
-    const status = ["Applied", "Replied"].includes(body.status)
-      ? body.status
-      : pendingStatus(fields);
-    const archived = body.archived;
-
-    let appliedRevisionId: string | null | undefined = previous.appliedRevisionId;
-    if (status === "Applied" && previous.status !== "Applied") {
-      if (body.appliedRevisionId === null || body.appliedRevisionId === undefined || body.appliedRevisionId === "") {
-        appliedRevisionId = null;
-      } else if (isUuid(body.appliedRevisionId)) {
-        const rev = await db.preparationRevision.findFirst({
-          where: { id: body.appliedRevisionId, opportunityId: id },
-          select: { id: true },
-        });
-        if (!rev) return error("Selected resume revision was not found for this opening.", 400);
-        appliedRevisionId = rev.id;
-      } else {
-        return error("Invalid revision selection.");
+    const outcome = await db.$transaction(async (tx) => {
+      const previous = await tx.opportunity.findUnique({ where: { id } });
+      if (!previous || previous.version !== version) {
+        return {
+          error: error(
+            "This record changed. Refresh to see the latest version.",
+            409,
+          ),
+        };
       }
-    } else if (!["Applied", "Replied"].includes(status)) {
-      appliedRevisionId = null;
-    }
+      if (!statuses.includes(body.status) || typeof body.archived !== "boolean") {
+        return { error: error("Invalid state") };
+      }
+      const status = ["Applied", "Replied"].includes(body.status)
+        ? body.status
+        : pendingStatus(fields);
+      const archived = body.archived;
 
-    let label = "Edited details";
-    if (previous.archived !== archived)
-      label = archived ? "Archived" : "Restored";
-    else if (previous.status !== status)
-      label = "Marked " + status.toLowerCase();
-    const job = await db.opportunity.update({
-      where: { id, version },
-      data: {
-        ...fields,
-        archived,
-        status,
-        appliedRevisionId,
-        version: { increment: 1 },
-        events: { create: { label } },
-      },
-      include,
+      let appliedRevisionId: string | null | undefined =
+        previous.appliedRevisionId;
+      if (status === "Applied" && previous.status !== "Applied") {
+        if (
+          body.appliedRevisionId === null ||
+          body.appliedRevisionId === undefined ||
+          body.appliedRevisionId === ""
+        ) {
+          appliedRevisionId = null;
+        } else if (isUuid(body.appliedRevisionId)) {
+          const rev = await tx.preparationRevision.findFirst({
+            where: { id: body.appliedRevisionId, opportunityId: id },
+            select: { id: true, firstSubmittedAt: true },
+          });
+          if (!rev) {
+            return {
+              error: error(
+                "Selected resume revision was not found for this opening.",
+                400,
+              ),
+            };
+          }
+          appliedRevisionId = rev.id;
+          if (!rev.firstSubmittedAt) {
+            await tx.preparationRevision.update({
+              where: { id: rev.id },
+              data: { firstSubmittedAt: new Date() },
+            });
+          }
+        } else {
+          return { error: error("Invalid revision selection.") };
+        }
+      } else if (!["Applied", "Replied"].includes(status)) {
+        appliedRevisionId = null;
+      }
+
+      let label = "Edited details";
+      if (previous.archived !== archived)
+        label = archived ? "Archived" : "Restored";
+      else if (previous.status !== status)
+        label = "Marked " + status.toLowerCase();
+      const job = await tx.opportunity.update({
+        where: { id, version },
+        data: {
+          ...fields,
+          archived,
+          status,
+          appliedRevisionId,
+          version: { increment: 1 },
+          events: { create: { label } },
+        },
+        include,
+      });
+      return { job };
     });
-    return Response.json(job);
+    if ("error" in outcome) return outcome.error;
+    return Response.json(outcome.job);
   } catch (e) {
     if (
       e instanceof Prisma.PrismaClientKnownRequestError &&

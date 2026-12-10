@@ -17,47 +17,79 @@ export async function PATCH(
     return apiError("Invalid message update payload");
   }
 
-  const revision = await db.preparationRevision.findUnique({
-    where: { id },
-    include: { opportunity: { select: { id: true, appliedRevisionId: true } } },
+  const outcome = await db.$transaction(async (tx) => {
+    const revision = await tx.preparationRevision.findUnique({
+      where: { id },
+      include: {
+        opportunity: { select: { id: true, appliedRevisionId: true } },
+      },
+    });
+    if (!revision) {
+      return { error: apiError("Revision not found", 404) };
+    }
+
+    if (
+      revision.firstSubmittedAt !== null ||
+      revision.opportunity.appliedRevisionId === revision.id
+    ) {
+      return {
+        error: apiError(
+          "This revision was submitted and is locked. Generate a new revision to edit messages.",
+          409,
+        ),
+      };
+    }
+
+    const emailSubject =
+      typeof body.emailSubject === "string"
+        ? body.emailSubject.trim().slice(0, 300)
+        : revision.emailSubject;
+    const emailBody =
+      typeof body.emailBody === "string"
+        ? body.emailBody.trim().slice(0, 10000)
+        : revision.emailBody;
+    const dmBody =
+      typeof body.dmBody === "string"
+        ? body.dmBody.trim().slice(0, 4000)
+        : revision.dmBody;
+
+    const emailEdited =
+      emailSubject !== revision.emailGeneratedSubject ||
+      emailBody !== revision.emailGeneratedBody;
+    const dmEdited = dmBody !== revision.dmGeneratedBody;
+
+    const guarded = await tx.preparationRevision.updateMany({
+      where: {
+        id,
+        firstSubmittedAt: null,
+        opportunity: {
+          OR: [
+            { appliedRevisionId: null },
+            { appliedRevisionId: { not: id } },
+          ],
+        },
+      },
+      data: {
+        emailSubject,
+        emailBody,
+        emailEdited,
+        dmBody,
+        dmEdited,
+      },
+    });
+    if (guarded.count === 0) {
+      return {
+        error: apiError(
+          "This revision was submitted and is locked. Generate a new revision to edit messages.",
+          409,
+        ),
+      };
+    }
+
+    const updated = await tx.preparationRevision.findUnique({ where: { id } });
+    return { updated };
   });
-  if (!revision) return apiError("Revision not found", 404);
 
-  if (revision.opportunity.appliedRevisionId === revision.id) {
-    return apiError(
-      "This revision is bound to a submitted application and cannot be modified. Generate a new revision instead.",
-      409,
-    );
-  }
-
-  const emailSubject =
-    typeof body.emailSubject === "string"
-      ? body.emailSubject.trim().slice(0, 300)
-      : revision.emailSubject;
-  const emailBody =
-    typeof body.emailBody === "string"
-      ? body.emailBody.trim().slice(0, 10000)
-      : revision.emailBody;
-  const dmBody =
-    typeof body.dmBody === "string"
-      ? body.dmBody.trim().slice(0, 4000)
-      : revision.dmBody;
-
-  const emailEdited =
-    emailSubject !== revision.emailGeneratedSubject ||
-    emailBody !== revision.emailGeneratedBody;
-  const dmEdited = dmBody !== revision.dmGeneratedBody;
-
-  const updated = await db.preparationRevision.update({
-    where: { id },
-    data: {
-      emailSubject,
-      emailBody,
-      emailEdited,
-      dmBody,
-      dmEdited,
-    },
-  });
-
-  return Response.json(updated);
+  if ("error" in outcome) return outcome.error;
+  return Response.json(outcome.updated);
 }

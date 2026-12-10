@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { apiError, checkOrigin, db, isUuid } from "../../../../lib/db";
+import { validUrl } from "../../../../model";
 import { emptyProfile, normalizeProfile, validateProfile } from "../../../../profile";
 
 async function loadProfile() {
@@ -84,6 +85,16 @@ export async function POST(
 
   if (status === "answered" && !value && !body.contactPatch) {
     return apiError("Enter an answer or choose Skip.");
+  }
+  if (
+    status === "answered" &&
+    key === "recipientEmail" &&
+    !/^[^\s@?&/#]+@[^\s@?&/#]+\.[^\s@?&/#]+$/.test(value)
+  ) {
+    return apiError("Enter one valid email address.");
+  }
+  if (status === "answered" && key === "recipientProfile" && !validUrl(value)) {
+    return apiError("Enter a valid http or https profile link.");
   }
 
   const opp = await db.opportunity.findUnique({ where: { id } });
