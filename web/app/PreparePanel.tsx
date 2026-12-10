@@ -143,7 +143,9 @@ export function PreparePanel({
     revisions.find((r) => r.id === activeRevId) ?? revisions[0] ?? null;
 
   const isLockedSubmitted = Boolean(
-    activeRevision && job.appliedRevisionId === activeRevision.id,
+    activeRevision &&
+      (activeRevision.firstSubmittedAt ||
+        job.appliedRevisionId === activeRevision.id),
   );
 
   const fallbackMessages: GeneratedMessages = generateMessages(
@@ -183,7 +185,13 @@ export function PreparePanel({
       setEmailBody(fallbackMessages.emailBody);
       setDmBody(fallbackMessages.dmBody);
     }
-  }, [activeRevId, activeRevision?.id]);
+  }, [
+    activeRevId,
+    activeRevision?.id,
+    fallbackMessages.emailSubject,
+    fallbackMessages.emailBody,
+    fallbackMessages.dmBody,
+  ]);
 
   async function saveClarification(
     prompt: ClarificationPrompt,
@@ -196,7 +204,7 @@ export function PreparePanel({
     const value =
       prompt.key === "candidateContact"
         ? [contactPatch.fullName, contactPatch.email].filter(Boolean).join(" / ")
-        : (clarifyInputs[prompt.key] ?? prompt.suggestedValue ?? "").trim();
+        : (clarifyInputs[prompt.key] ?? prompt.currentValue ?? prompt.suggestedValue ?? "").trim();
 
     if (status === "answered" && !value) {
       setError(`Enter a value for "${prompt.label}" or click Skip.`);
@@ -600,12 +608,33 @@ export function PreparePanel({
                           ? c.scope === "profile"
                             ? "Saved to profile"
                             : "This job only"
-                          : c.required
-                            ? `Required · ${c.requiredFor}`
-                            : "Optional"}
+                          : c.status === "skipped"
+                            ? `Skipped · ${c.requiredFor}`
+                            : c.required
+                              ? `Required · ${c.requiredFor}`
+                              : "Optional"}
                       </span>
                     </div>
                     <p>{c.reason}</p>
+                    {c.candidates && c.candidates.length > 1 && (
+                      <div className="chipRow">
+                        {c.candidates.map((cand) => (
+                          <button
+                            key={cand}
+                            type="button"
+                            className="btn"
+                            onClick={() =>
+                              setClarifyInputs({
+                                ...clarifyInputs,
+                                [c.key]: cand,
+                              })
+                            }
+                          >
+                            Use {cand}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {c.key === "candidateContact" ? (
                       <div className="profileGrid2">
                         <label>
@@ -938,10 +967,10 @@ export function PreparePanel({
 
               {isLockedSubmitted && (
                 <p className="warnText">
-                  Revision v{activeRevision?.revisionNumber} is bound to your
-                  submitted application and locked. Click{" "}
+                  Revision v{activeRevision?.revisionNumber} was submitted and is
+                  locked read-only (even if submission is undone). Click{" "}
                   <strong>Generate new revision</strong> above to prepare an
-                  updated version without altering history.
+                  updated editable version.
                 </p>
               )}
 
@@ -1063,15 +1092,27 @@ export function PreparePanel({
                   >
                     <Copy /> Copy email
                   </button>
-                  {fallbackMessages.recipient &&
-                    job.channel === "Email" && (
+                  {job.channel === "Email" &&
+                    (fallbackMessages.recipient ? (
                       <a
                         className="btn"
                         href={`mailto:${encodeURIComponent(fallbackMessages.recipient)}?subject=${encodeURIComponent(emailSubject)}&body=${encodeURIComponent(emailBody)}`}
                       >
                         Open mail app <ArrowUpRight />
                       </a>
-                    )}
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled
+                        title={
+                          analysis.resolvedRecipient.warning ||
+                          "Confirm one valid recipient email to enable Open mail app"
+                        }
+                      >
+                        Open mail app <ArrowUpRight />
+                      </button>
+                    ))}
                 </div>
 
                 <label className="mt-3">
@@ -1099,6 +1140,9 @@ export function PreparePanel({
                 <div className="revList">
                   {revisions.map((rev) => {
                     const isSubmitted = job.appliedRevisionId === rev.id;
+                    const wasPreviouslySubmitted = Boolean(
+                      rev.firstSubmittedAt && !isSubmitted,
+                    );
                     const isSelected = activeRevision?.id === rev.id;
                     return (
                       <div
@@ -1111,6 +1155,11 @@ export function PreparePanel({
                           </strong>
                           {isSubmitted && (
                             <span className="pill green ml-2">Submitted</span>
+                          )}
+                          {wasPreviouslySubmitted && (
+                            <span className="pill purple ml-2">
+                              Previously submitted (locked)
+                            </span>
                           )}
                           <small className="block">
                             {new Date(rev.createdAt).toLocaleString("en-IN")}

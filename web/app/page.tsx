@@ -293,12 +293,21 @@ export default function Dashboard() {
     try {
       let saved: Job;
       if (demo) {
+        const now = new Date().toISOString();
         saved = {
           ...row,
           version: row.version + 1,
           status: submitted(row) ? row.status : pendingStatus(row),
+          appliedRevisionId: submitted(row) ? row.appliedRevisionId : null,
+          revisions: row.revisions?.map((r) =>
+            row.status === "Applied" &&
+            row.appliedRevisionId === r.id &&
+            !r.firstSubmittedAt
+              ? { ...r, firstSubmittedAt: now }
+              : r,
+          ),
           events: [
-            { label: "Sample updated", createdAt: new Date().toISOString() },
+            { label: "Sample updated", createdAt: now },
             ...row.events,
           ],
         };

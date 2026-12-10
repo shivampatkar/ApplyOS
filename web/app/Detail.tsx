@@ -247,6 +247,9 @@ export function Details({
               Latest prepared · Resume v{latestRev.revisionNumber} (
               {revisions.length} revision{revisions.length === 1 ? "" : "s"})
             </strong>
+            {latestRev.firstSubmittedAt && (
+              <span className="pill purple">Previously submitted (locked)</span>
+            )}
             {!demo && latestRev.pdfFileKey && (
               <a
                 className="btn"
