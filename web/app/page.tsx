@@ -29,6 +29,7 @@ import {
   Sun,
   Moon,
   Monitor,
+  Import,
 } from "lucide-react";
 import {
   channels,
@@ -40,6 +41,7 @@ import {
   type Job,
 } from "./model";
 import { Details, Editor, Panel, Destination } from "./Detail";
+import { ImportPosts } from "./ImportPosts";
 
 const methods = [FileText, Mail, MessageCircle, Link2];
 const themes = [
@@ -188,6 +190,7 @@ export default function Dashboard() {
   const [mobile, setMobile] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
   const [editing, setEditing] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [loadState, setLoadState] = useState("Loading…");
@@ -436,14 +439,26 @@ export default function Dashboard() {
           )}
           <div className="pageTitle">
             <h1>{view}</h1>
-            <button
-              className="primary"
-              onClick={() => open()}
-              disabled={!!loadState && !demo}
-            >
-              <Plus />
-              Add opportunity
-            </button>
+            <div className="intake">
+              <button
+                className="btn"
+                disabled={!!loadState && !demo}
+                onClick={() => {
+                  setToast(null);
+                  setImporting(true);
+                }}
+              >
+                <Import /> Import posts
+              </button>
+              <button
+                className="primary"
+                onClick={() => open()}
+                disabled={!!loadState && !demo}
+              >
+                <Plus />
+                Add opportunity
+              </button>
+            </div>
           </div>
           {view === "Overview" && (
             <div className="cards">
@@ -669,6 +684,30 @@ export default function Dashboard() {
             </button>
           )}
         </div>
+      )}
+      {importing && (
+        <ImportPosts
+          records={records}
+          demo={!!demo}
+          fresh={fresh}
+          onSaved={(added) => {
+            if (demo) setDemo((current) => [...added, ...(current ?? [])]);
+            else setJobs((current) => [...added, ...current]);
+          }}
+          close={(count) => {
+            setImporting(false);
+            if (count) {
+              navigate("Overview");
+              setToast({
+                text:
+                  count +
+                  (count === 1
+                    ? " opportunity imported"
+                    : " opportunities imported"),
+              });
+            }
+          }}
+        />
       )}
       {job && title && (
         <Panel

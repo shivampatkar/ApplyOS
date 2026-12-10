@@ -1,4 +1,5 @@
 import { PrismaClient, Prisma } from "@prisma/client";
+import { duplicate } from "../../matching";
 import {
   empty,
   validate,
@@ -51,15 +52,44 @@ export async function POST(request: Request) {
   const { id, version } = body;
   try {
     if (version === 0) {
-      const job = await db.opportunity.create({
-        data: {
-          id,
-          ...fields,
-          status: pendingStatus(fields),
-          events: { create: { label: "Added to queue" } },
-        },
-        include,
-      });
+      const create = (client: Prisma.TransactionClient) =>
+        client.opportunity.create({
+          data: {
+            id,
+            ...fields,
+            status: pendingStatus(fields),
+            events: {
+              create: {
+                label:
+                  body.imported === true
+                    ? "Imported from hiring post"
+                    : "Added to queue",
+              },
+            },
+          },
+          include,
+        });
+      if (body.imported === true) {
+        const result = await db.$transaction(async (tx) => {
+          const existing = await tx.opportunity.findMany({
+            select: {
+              role: true,
+              company: true,
+              channel: true,
+              destination: true,
+              source: true,
+              post: true,
+              deadline: true,
+            },
+          });
+          if (existing.some((row) => duplicate(fields, row))) return null;
+          return create(tx);
+        });
+        if (!result)
+          return error("Already in your workspace. Refresh to see it.", 409);
+        return Response.json(result);
+      }
+      const job = await create(db);
       return Response.json(job);
     }
     const previous = await db.opportunity.findUnique({ where: { id } });

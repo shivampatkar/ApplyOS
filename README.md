@@ -2,7 +2,7 @@
 
 A personal workspace for turning LinkedIn hiring posts into applications and tracking what happens next.
 
-**Current milestone — Phase 1 daily queue.** See [PROGRESS.md](PROGRESS.md) for the handoff, checks and upcoming work.
+**Current milestone — Phase 2 matching and import.** See [PROGRESS.md](PROGRESS.md) for the handoff, checks and upcoming work.
 
 ## Run the dashboard
 
@@ -16,7 +16,13 @@ npm --prefix web run dev
 
 Open http://127.0.0.1:3000. Choose **Try sample data** for a temporary workspace, or **Add opportunity** to save a real post. The local database is `web/prisma/applyos.db`. Back it up with the app stopped.
 
-Enter the role and destination manually. Open the role to edit, archive, mark applied or log a reply. The Applied count includes replies. Filter by Awaiting reply for unanswered applications. Email links use your default mail app.
+Choose **Import posts** to paste LinkedIn hiring posts. Put `---` on a line between posts and paste each original URL alongside its text. Use **Try sample data → Import posts → Try an example** for a temporary walkthrough.
+
+**Matching rules** starts with seven role groups and 0–2 years. Add aliases, optional roles or your actual experience. Preview saves the rules in this browser for real imports. Check each opening, edit details with the pencil and choose **Import selected**. The parser uses local text patterns. Verify unusual formatting and links during review. Dates with a four-digit year at the end use day/month/year.
+
+Open a role to edit, archive, mark applied or log a reply. The Applied count includes replies. Filter by Awaiting reply for unanswered applications. Email links use your default mail app.
+
+Run the matching checks from the repository root with `node --experimental-strip-types web/tests/matching.mjs`.
 
 ## Build journal
 
@@ -24,7 +30,7 @@ Enter the role and destination manually. Open the role to edit, archive, mark ap
 | --- | --- | --- |
 | Baseline | Preserve the existing CLI and document its limits | Captured |
 | 1 · Daily queue | Paste a post, open a form, confirm submission and see it after restart | Built |
-| 2 · Matching | Split posts into openings, route each one and catch reposts | Planned |
+| 2 · Matching | Split posts into openings, route each one and catch reposts | Built |
 | 3 · Preparation | Edit profile facts, generate a checked resume and preview messages | Planned |
 | 4 · Gmail and tracking | Create drafts, reconcile manual sends and classify replies | Planned |
 

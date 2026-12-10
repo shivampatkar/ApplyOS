@@ -13,10 +13,12 @@ export function Panel({
   children,
   close,
   title,
+  wide = false,
 }: {
   children: ReactNode;
   close: () => void;
   title: string;
+  wide?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -26,6 +28,7 @@ export function Panel({
   }, []);
   return (
     <dialog
+      className={wide ? "wide" : undefined}
       ref={ref}
       aria-label={title}
       onCancel={(e) => {
@@ -54,9 +57,10 @@ type Props = {
   change: (job: Job) => void;
   save: (job: Job) => void;
   busy: boolean;
+  submitLabel?: string;
 };
 
-export function Editor({ job, change, save, busy }: Props) {
+export function Editor({ job, change, save, busy, submitLabel }: Props) {
   function field(
     key: "role" | "company" | "deadline" | "destination" | "source",
     label: string,
@@ -134,7 +138,10 @@ export function Editor({ job, change, save, busy }: Props) {
           destination to mark it ready.
         </p>
         <button className="primary" type="submit">
-          {busy ? "Saving…" : job.version ? "Save changes" : "Add opportunity"}
+          {busy
+            ? "Saving…"
+            : (submitLabel ??
+              (job.version ? "Save changes" : "Add opportunity"))}
         </button>
       </fieldset>
     </form>
