@@ -75,7 +75,6 @@ function selectOpener(
 function selectHook(
   job: Job,
   analysis: PreparationAnalysis,
-  answers: JobAnswerRecord[],
 ): string {
   const matched = analysis.evidence
     .slice(0, 3)
@@ -91,14 +90,11 @@ function selectHook(
     : `I saw your opening for ${rolePart}${companyPart} and would love to bring my hands-on engineering experience to your team.`;
 
   const extraFacts: string[] = [];
-  for (const key of [
-    "noticePeriod",
-    "salaryExpectation",
-    "locationAvailability",
-    "workAuthorization",
-  ]) {
-    const ans = answers.find((a) => a.key === key && a.status === "answered");
-    if (ans?.value) extraFacts.push(`${ans.label}: ${ans.value}`);
+  const seenKeys = new Set<string>();
+  for (const fact of analysis.resolvedFacts) {
+    if (!fact.value || seenKeys.has(fact.key)) continue;
+    seenKeys.add(fact.key);
+    extraFacts.push(`${fact.label}: ${fact.value}`);
   }
   if (extraFacts.length) {
     hook += ` For your reference, ${extraFacts.join("; ")}.`;
@@ -110,35 +106,21 @@ export function generateMessages(
   job: Job,
   profile: ProfileData,
   analysis: PreparationAnalysis,
-  answers: JobAnswerRecord[],
+  _answers: JobAnswerRecord[],
   options: { hasPdfAttachment: boolean },
 ): GeneratedMessages {
   const warnings: string[] = [];
-
-  const answerRecipient = answers.find(
-    (a) => a.key === "recipientEmail" && a.status === "answered",
-  )?.value;
-  const recipient =
-    job.channel === "Email"
-      ? job.destination || answerRecipient || analysis.candidateEmails[0] || ""
-      : job.destination || analysis.candidateProfiles[0] || "";
-
-  if (job.channel === "Email" && !recipient) {
-    warnings.push("Missing recipient email address.");
-  }
-  if (job.channel === "Email" && analysis.candidateEmails.length > 1 && !job.destination) {
-    warnings.push(
-      `Multiple emails found in post (${analysis.candidateEmails.join(", ")}). Confirm the intended recipient.`,
-    );
-  }
-  if (job.channel === "DM" && analysis.candidateProfiles.length > 1 && !job.destination) {
-    warnings.push("Multiple LinkedIn profiles found in post. Confirm the recipient.");
-  }
-  if (job.channel === "DM" && !recipient) {
-    warnings.push("Missing recruiter LinkedIn profile link.");
+  const recipient = analysis.resolvedRecipient.value;
+  if (analysis.resolvedRecipient.warning) {
+    warnings.push(analysis.resolvedRecipient.warning);
   }
   for (const step of analysis.missingRequiredSteps) {
-    warnings.push(`Missing required detail (${step}).`);
+    if (
+      !analysis.resolvedRecipient.warning ||
+      !step.includes("recipient")
+    ) {
+      warnings.push(`Missing required detail (${step}).`);
+    }
   }
 
   const emailSubject = analysis.requiredSubject
@@ -146,7 +128,7 @@ export function generateMessages(
     : defaultSubject(job.role, profile);
 
   const opener = selectOpener(profile, analysis);
-  const hook = selectHook(job, analysis, answers);
+  const hook = selectHook(job, analysis);
   const ask = options.hasPdfAttachment
     ? "I've attached my tailored resume for your review — are you open to a brief 10-minute chat this week?"
     : "Would it be okay if I shared my resume with you?";

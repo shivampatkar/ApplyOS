@@ -1,13 +1,37 @@
-import type {
-  Job,
-  JobAnswerRecord,
-  ProfileData,
-  TailoredSelection,
-} from "./model";
+import {
+  validUrl,
+  type Job,
+  type JobAnswerRecord,
+  type ProfileData,
+  type TailoredSelection,
+} from "./model.ts";
 
 export type EvidenceMatch = {
   term: string;
   sources: string[];
+};
+
+export type RecipientStatus =
+  | "confirmed"
+  | "inferred"
+  | "ambiguous"
+  | "missing"
+  | "invalid"
+  | "skipped";
+
+export type ResolvedRecipient = {
+  value: string;
+  status: RecipientStatus;
+  candidates: string[];
+  source: "destination" | "answer" | "inferred" | "none";
+  warning: string;
+};
+
+export type ResolvedFact = {
+  key: string;
+  label: string;
+  value: string;
+  scope: "job" | "profile";
 };
 
 export type ClarificationPrompt = {
@@ -19,6 +43,7 @@ export type ClarificationPrompt = {
   canSaveToProfile: boolean;
   suggestedValue?: string;
   currentValue?: string;
+  candidates?: string[];
   status: "unanswered" | "answered" | "skipped";
   scope?: "job" | "profile";
 };
@@ -42,6 +67,8 @@ export type PreparationAnalysis = {
   requiredSubject: string;
   candidateEmails: string[];
   candidateProfiles: string[];
+  resolvedRecipient: ResolvedRecipient;
+  resolvedFacts: ResolvedFact[];
   clarifications: ClarificationPrompt[];
   missingRequiredSteps: string[];
   rankedExperiences: RankedItem<ProfileData["experiences"][number]>[];
@@ -133,11 +160,11 @@ export function extractRequiredSubject(post: string): string {
 function splitRoleBlocks(post: string, selectedRole: string) {
   const lines = post
     .replace(/\r/g, "")
-    .split("\n")
+    .split(/\n|(?:\s*\|\s*|\s*;\s*)/)
     .map((l) => l.trim())
     .filter(Boolean);
   const roleLinePattern =
-    /^(?:[-•*]|\d+[.)])?\s*(?:(?:junior|jr\.?|senior|sr\.?|lead|associate|intern|sde|swe|full[ -]?stack|react[ -]?native|front[ -]?end|back[ -]?end|mobile|software|python|java|go|golang|devops|qa|product)\b[^:\n]{0,60}(?:developer|engineer|intern|analyst|sde|swe|i|ii|iii)?)\s*(?:[:\-–—|·]|$)/i;
+    /^(?:[-•*]|\d+[.)])?\s*(?:(?:junior|jr\.?|senior|sr\.?|lead|associate|intern|sde|swe|full[ -]?stack|react[ -]?native|front[ -]?end|back[ -]?end|mobile|software|python|java|go|golang|devops|qa|product)\b[^:\n]{0,60}(?:developer|engineer|intern|analyst|sde|swe|i|ii|iii)?)\s*(?:[:\-–—|·(\[]|$)/i;
 
   const detectedRoleHeadings: { lineIndex: number; text: string }[] = [];
   lines.forEach((line, idx) => {
@@ -193,30 +220,59 @@ function splitRoleBlocks(post: string, selectedRole: string) {
 
   const headerLines = lines.slice(0, detectedRoleHeadings[0].lineIndex);
   const roleLines = lines.slice(start, end);
-  const sharedPattern =
-    /^(?:requirements?|must\s+have|apply|how\s+to\s+apply|send|email|dm|subject|deadline|location|note|company|contact)\b|https?:\/\/|@|\b(?:notice\s+period|expected\s+ctc|salary|must\s+(?:mention|include|specify))\b/i;
-  const trailingSharedAll = lines
-    .slice(detectedRoleHeadings.at(-1)!.lineIndex + 1)
-    .filter((l) => sharedPattern.test(l));
+  const hasContactLine = (arr: string[]) =>
+    arr.some(
+      (l) =>
+        /[\w.%+-]+@[\w.-]+\.[a-z]{2,}/i.test(l) ||
+        /linkedin\.com\/in\//i.test(l),
+    );
+  const roleHasOwnContact = hasContactLine(roleLines);
+  const lastRoleHeadingLine = lines[detectedRoleHeadings.at(-1)!.lineIndex];
+  const lastRoleInlineContact = hasContactLine([lastRoleHeadingLine]);
+
+  const sharedReqPattern =
+    /^(?:requirements?|must\s+have|apply|how\s+to\s+apply|subject|deadline|location|note|company)\b|\b(?:notice\s+period|expected\s+ctc|salary|compensation|availability|work\s+authori[sz]ation|must\s+(?:mention|include|specify))\b/i;
+  const sharedContactPattern =
+    /^(?:apply|how\s+to\s+apply|send|email|dm|contact)\b|https?:\/\/|@/i;
+
+  const trailingAfterLast = lines.slice(detectedRoleHeadings.at(-1)!.lineIndex + 1);
+  const trailingSharedAll = trailingAfterLast.filter((l) => {
+    if (sharedReqPattern.test(l)) return true;
+    if (
+      !roleHasOwnContact &&
+      !lastRoleInlineContact &&
+      sharedContactPattern.test(l)
+    ) {
+      return true;
+    }
+    return false;
+  });
   const trailingShared =
     matchedIdx < detectedRoleHeadings.length - 1 ? trailingSharedAll : [];
-  const sharedFromEarlier = lines
-    .slice(end, detectedRoleHeadings.at(-1)!.lineIndex + 1)
-    .filter((l) => sharedPattern.test(l));
 
-  const combinedShared = [...headerLines, ...sharedFromEarlier, ...trailingSharedAll];
+  const betweenBlocks = lines
+    .slice(end, detectedRoleHeadings.at(-1)!.lineIndex + 1)
+    .filter((l) => sharedReqPattern.test(l));
+
+  const combinedShared = [...headerLines, ...betweenBlocks, ...trailingSharedAll];
   const hasSharedRequirements = combinedShared.some((l) =>
-    /\b(must|requirements?|skills?|mandatory|years?|experience|notice\s+period|ctc|salary)\b/i.test(
+    /\b(must|requirements?|skills?|mandatory|years?|experience|notice\s+period|ctc|salary|compensation)\b/i.test(
       l,
     ),
   );
 
   return {
-    scopedPost: [...headerLines, ...roleLines, ...sharedFromEarlier, ...trailingShared].join("\n"),
+    scopedPost: [...headerLines, ...roleLines, ...betweenBlocks, ...trailingShared].join("\n"),
     sharedInstructions: combinedShared,
     ambiguousAttribution: hasSharedRequirements,
     otherRolesInPost,
   };
+}
+
+const VALID_EMAIL_RE = /^[^\s@?&/#]+@[^\s@?&/#]+\.[^\s@?&/#]+$/;
+
+function isValidEmailAddress(value: string): boolean {
+  return VALID_EMAIL_RE.test(value.trim());
 }
 
 function extractContactsFromText(text: string) {
@@ -225,16 +281,114 @@ function extractContactsFromText(text: string) {
     .replace(/\s*(?:\[dot\]|\(dot\))\s*/gi, ".");
   const emails = [
     ...new Set(
-      (normalized.toLowerCase().match(/[\w.%+-]+@[\w.-]+\.[a-z]{2,}/g) || []),
+      (normalized.toLowerCase().match(/[\w.%+-]+@[\w.-]+\.[a-z]{2,}/g) || []).filter(
+        isValidEmailAddress,
+      ),
     ),
   ];
-  const profiles = [
-    ...new Set(
-      text.match(/https?:\/\/(?:[\w-]+\.)?linkedin\.com\/in\/[^\s<>"')]+/gi) ||
-        [],
-    ),
-  ];
-  return { emails, profiles };
+  const profileMap = new Map<string, string>();
+  for (const raw of text.match(
+    /https?:\/\/(?:[\w-]+\.)?linkedin\.com\/in\/[^\s<>"')]+/gi,
+  ) || []) {
+    const clean = raw.replace(/[.,;!?)\]]+$/, "");
+    if (validUrl(clean) && !profileMap.has(clean.toLowerCase())) {
+      profileMap.set(clean.toLowerCase(), clean);
+    }
+  }
+  return { emails, profiles: [...profileMap.values()] };
+}
+
+function resolveRecipientDecision(
+  job: Job,
+  candidates: string[],
+  answer: JobAnswerRecord | undefined,
+): ResolvedRecipient {
+  const isEmail = job.channel === "Email";
+  const isValid = isEmail ? isValidEmailAddress : validUrl;
+  const noun = isEmail ? "email address" : "LinkedIn profile link";
+  const explicit = job.destination.trim();
+
+  if (explicit) {
+    if (isValid(explicit)) {
+      return {
+        value: explicit,
+        status: "confirmed",
+        candidates,
+        source: "destination",
+        warning: "",
+      };
+    }
+    return {
+      value: "",
+      status: "invalid",
+      candidates,
+      source: "none",
+      warning: `Destination ${noun} is invalid. Confirm a valid ${noun}.`,
+    };
+  }
+
+  if (answer?.status === "skipped") {
+    return {
+      value: "",
+      status: "skipped",
+      candidates,
+      source: "none",
+      warning:
+        candidates.length > 1
+          ? `Multiple ${isEmail ? "emails" : "LinkedIn profiles"} found (${candidates.join(", ")}) and recipient confirmation was skipped. Choose one to enable sending.`
+          : `Recipient confirmation was skipped. Add a valid ${noun}.`,
+    };
+  }
+
+  if (answer?.status === "answered") {
+    const chosen = answer.value.trim();
+    if (isValid(chosen)) {
+      return {
+        value: chosen,
+        status: "confirmed",
+        candidates,
+        source: "answer",
+        warning: "",
+      };
+    }
+    return {
+      value: "",
+      status: "invalid",
+      candidates,
+      source: "none",
+      warning: `Invalid ${noun} "${chosen}". Enter one valid ${noun}.`,
+    };
+  }
+
+  if (candidates.length === 1) {
+    return {
+      value: candidates[0],
+      status: "inferred",
+      candidates,
+      source: "inferred",
+      warning: "",
+    };
+  }
+
+  if (candidates.length > 1) {
+    return {
+      value: "",
+      status: "ambiguous",
+      candidates,
+      source: "none",
+      warning: `Multiple ${isEmail ? "emails" : "LinkedIn profiles"} found (${candidates.join(", ")}). Confirm one recipient before sending.`,
+    };
+  }
+
+  return {
+    value: "",
+    status: "missing",
+    candidates,
+    source: "none",
+    warning: isEmail
+      ? "Missing recipient email address."
+      : "Missing recruiter LinkedIn profile link.",
+  };
 }
 
 export function analyzePreparation(
@@ -376,9 +530,35 @@ export function analyzePreparation(
   };
 
   const requiredSubject = extractRequiredSubject(effectiveScopedPost);
-  const contacts = extractContactsFromText(job.post);
+  const scopedContacts = extractContactsFromText(effectiveScopedPost);
+  const allContacts = extractContactsFromText(job.post);
+  const candidateEmails = scopedContacts.emails.length
+    ? scopedContacts.emails
+    : allContacts.emails;
+  const candidateProfiles = scopedContacts.profiles.length
+    ? scopedContacts.profiles
+    : allContacts.profiles;
+
+  const recipientKey =
+    job.channel === "DM" ? "recipientProfile" : "recipientEmail";
+  const resolvedRecipient =
+    job.channel === "Email" || job.channel === "DM"
+      ? resolveRecipientDecision(
+          job,
+          job.channel === "Email" ? candidateEmails : candidateProfiles,
+          answerMap.get(recipientKey),
+        )
+      : {
+          value: job.destination.trim(),
+          status: (job.destination.trim() ? "confirmed" : "missing") as RecipientStatus,
+          candidates: [],
+          source: (job.destination.trim() ? "destination" : "none") as "destination" | "none",
+          warning: "",
+        };
 
   const clarifications: ClarificationPrompt[] = [];
+  const resolvedFacts: ResolvedFact[] = [];
+
   const addPrompt = (
     key: string,
     label: string,
@@ -387,11 +567,36 @@ export function analyzePreparation(
     required: boolean,
     canSaveToProfile: boolean,
     suggestedValue = "",
+    candidates?: string[],
+    collectFact = false,
   ) => {
     const existingAnswer = answerMap.get(key);
     const profileFact = profile.facts[key];
-    if (existingAnswer?.status === "skipped") return;
+    if (existingAnswer?.status === "skipped") {
+      if (required) {
+        clarifications.push({
+          key,
+          label,
+          reason,
+          requiredFor,
+          required,
+          canSaveToProfile,
+          suggestedValue,
+          candidates,
+          status: "skipped",
+        });
+      }
+      return;
+    }
     if (existingAnswer?.status === "answered" && existingAnswer.value) {
+      if (collectFact) {
+        resolvedFacts.push({
+          key,
+          label,
+          value: existingAnswer.value,
+          scope: existingAnswer.scope,
+        });
+      }
       clarifications.push({
         key,
         label,
@@ -400,12 +605,21 @@ export function analyzePreparation(
         required,
         canSaveToProfile,
         currentValue: existingAnswer.value,
+        candidates,
         status: "answered",
         scope: existingAnswer.scope,
       });
       return;
     }
     if (canSaveToProfile && profileFact?.value) {
+      if (collectFact) {
+        resolvedFacts.push({
+          key,
+          label,
+          value: profileFact.value,
+          scope: "profile",
+        });
+      }
       clarifications.push({
         key,
         label,
@@ -414,6 +628,7 @@ export function analyzePreparation(
         required,
         canSaveToProfile,
         currentValue: profileFact.value,
+        candidates,
         status: "answered",
         scope: "profile",
       });
@@ -427,6 +642,7 @@ export function analyzePreparation(
       required,
       canSaveToProfile,
       suggestedValue,
+      candidates,
       status: "unanswered",
     });
   };
@@ -469,33 +685,36 @@ export function analyzePreparation(
   }[] = [
     {
       key: "noticePeriod",
-      label: "Notice period / joining timeline",
+      label: "Notice period",
       pattern:
         /\b(notice\s+period|immediate\s+joiner|how\s+soon\s+can\s+you\s+join|earliest\s+joining)\b/i,
       reason: "The post asks about availability or notice period.",
       requiredFor: "Email & DM preview",
-      required: /\b(mention|include|state|specify)\b[^.\n]*\bnotice\s+period\b/i.test(
+      required: /\b(mention|include|state|specify|share)\b[^.\n]*\bnotice\s+period\b/i.test(
         effectiveScopedPost,
       ),
     },
     {
       key: "salaryExpectation",
-      label: "Expected compensation / CTC",
-      pattern: /\b(expected\s+ctc|current\s+ctc|salary\s+expectation|expected\s+salary)\b/i,
+      label: "Expected compensation",
+      pattern:
+        /\b(expected\s+ctc|current\s+ctc|salary\s+expectation|expected\s+salary|compensation)\b/i,
       reason: "The post asks for compensation expectations.",
       requiredFor: "Email & DM preview",
-      required: /\b(mention|include|state|share)\b[^.\n]*(?:ctc|salary)\b/i.test(
+      required: /\b(mention|include|state|specify|share)\b[^.\n]*(?:ctc|salary|compensation)\b/i.test(
         effectiveScopedPost,
       ),
     },
     {
       key: "locationAvailability",
-      label: "Location / relocation / on-site availability",
+      label: "Location & availability",
       pattern:
-        /\b(on-?site\s+only|relocat(?:e|ion)|must\s+be\s+based|current\s+location|work\s+from\s+office)\b/i,
-      reason: "The post mentions location or on-site requirements.",
+        /\b(on-?site\s+only|relocat(?:e|ion)|must\s+be\s+based|current\s+location|work\s+from\s+office|availability|available\s+from|start\s+date)\b/i,
+      reason: "The post mentions location or availability requirements.",
       requiredFor: "Email & DM preview",
-      required: false,
+      required: /\b(mention|include|state|specify|share)\b[^.\n]*(?:availability|start\s+date|location)\b/i.test(
+        effectiveScopedPost,
+      ),
     },
     {
       key: "workAuthorization",
@@ -503,7 +722,9 @@ export function analyzePreparation(
       pattern: /\b(work\s+authori[sz]ation|visa\s+status|sponsorship)\b/i,
       reason: "The post asks about work authorization.",
       requiredFor: "Email & DM preview",
-      required: false,
+      required: /\b(mention|include|state|specify|share)\b[^.\n]*(?:work\s+authori[sz]ation|visa|sponsorship)\b/i.test(
+        effectiveScopedPost,
+      ),
     },
   ];
 
@@ -516,30 +737,56 @@ export function analyzePreparation(
         ask.requiredFor,
         ask.required,
         true,
+        "",
+        undefined,
+        true,
       );
     }
   }
 
   if (
-    job.channel === "Email" &&
-    !job.destination &&
-    contacts.emails.length !== 1
+    (job.channel === "Email" || job.channel === "DM") &&
+    !job.destination.trim() &&
+    resolvedRecipient.status !== "inferred"
   ) {
-    addPrompt(
-      "recipientEmail",
-      "Confirm recipient email address",
-      contacts.emails.length > 1
-        ? `Found multiple email addresses (${contacts.emails.join(", ")}). Choose the exact recipient.`
-        : "No recipient email address is set for this Email opening.",
-      "Email preview",
-      true,
-      false,
-      contacts.emails[0] || "",
-    );
+    const candidates =
+      job.channel === "Email" ? candidateEmails : candidateProfiles;
+    const isEmail = job.channel === "Email";
+    const promptStatus: "unanswered" | "answered" | "skipped" =
+      resolvedRecipient.status === "confirmed"
+        ? "answered"
+        : resolvedRecipient.status === "skipped"
+          ? "skipped"
+          : "unanswered";
+    clarifications.push({
+      key: recipientKey,
+      label: isEmail
+        ? "Confirm recipient email address"
+        : "Confirm recruiter LinkedIn profile",
+      reason:
+        resolvedRecipient.status === "invalid"
+          ? resolvedRecipient.warning
+          : candidates.length > 1
+            ? `Found multiple ${isEmail ? "email addresses" : "LinkedIn profiles"} (${candidates.join(", ")}). Choose the exact recipient.`
+            : isEmail
+              ? "No recipient email address is set for this Email opening."
+              : "No recruiter LinkedIn profile link is set for this DM opening.",
+      requiredFor: isEmail ? "Email preview" : "DM preview",
+      required: true,
+      canSaveToProfile: false,
+      suggestedValue: "",
+      currentValue:
+        resolvedRecipient.status === "confirmed"
+          ? resolvedRecipient.value
+          : undefined,
+      candidates: candidates.length > 1 ? candidates : undefined,
+      status: promptStatus,
+      scope: promptStatus === "answered" ? "job" : undefined,
+    });
   }
 
   const missingRequiredSteps = clarifications
-    .filter((c) => c.required && c.status === "unanswered")
+    .filter((c) => c.required && c.status !== "answered")
     .map((c) => `${c.requiredFor}: ${c.label}`);
 
   return {
@@ -553,8 +800,10 @@ export function analyzePreparation(
     evidence,
     gaps,
     requiredSubject,
-    candidateEmails: contacts.emails,
-    candidateProfiles: contacts.profiles,
+    candidateEmails,
+    candidateProfiles,
+    resolvedRecipient,
+    resolvedFacts,
     clarifications,
     missingRequiredSteps,
     rankedExperiences,
