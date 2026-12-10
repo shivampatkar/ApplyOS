@@ -159,6 +159,7 @@ export type PreparationRevisionRecord = {
   dmBody: string;
   dmGeneratedBody: string;
   dmEdited: boolean;
+  firstSubmittedAt?: string | null;
   createdAt: string;
 };
 
