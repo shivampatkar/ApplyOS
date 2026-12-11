@@ -27,7 +27,7 @@ export async function POST(request: Request) {
 
   const buffer = Buffer.from(await file.arrayBuffer());
   try {
-    const extracted = await extractPdfText(buffer);
+    const extracted = await extractPdfText(buffer, { recognizeScans: true });
     const proposed = parseResumeTextToProfile(extracted.text);
 
     const existingRow = await db.profile.findUnique({ where: { id: "default" } });
@@ -53,6 +53,7 @@ export async function POST(request: Request) {
     return Response.json({
       extractedText: extracted.text,
       pageCount: extracted.pageCount,
+      ocrPages: extracted.ocrPages,
       proposed,
       diff,
     });

@@ -1,12 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import type { Worker } from "tesseract.js";
 
 export type PdfExtractErrorCode =
   | "INVALID_FILE"
   | "ENCRYPTED_PDF"
   | "CORRUPT_PDF"
-  | "EMPTY_OR_SCANNED_PDF";
+  | "EMPTY_OR_SCANNED_PDF"
+  | "OCR_LIMIT";
 
 export class PdfExtractError extends Error {
   code: PdfExtractErrorCode;
@@ -20,10 +22,12 @@ export type PdfExtractResult = {
   text: string;
   pageCount: number;
   pages: string[];
+  ocrPages: number;
 };
 
 export async function extractPdfText(
   bytes: Uint8Array | Buffer,
+  options: { recognizeScans?: boolean } = {},
 ): Promise<PdfExtractResult> {
   if (!bytes || bytes.length < 8) {
     throw new PdfExtractError(
@@ -79,6 +83,8 @@ export async function extractPdfText(
     );
   }
 
+  let worker: Worker | undefined;
+  let ocrPages = 0;
   try {
     const pages: string[] = [];
     for (let p = 1; p <= doc.numPages; p++) {
@@ -87,12 +93,14 @@ export async function extractPdfText(
       const lines: string[] = [];
       let currentLine = "";
       let lastY: number | null = null;
+      let previousEnd: number | undefined;
 
       for (const rawItem of content.items) {
         const item = rawItem as {
           str?: string;
           hasEOL?: boolean;
           transform?: number[];
+          width?: number;
         };
         const str = item.str ?? "";
         const y = Array.isArray(item.transform) ? item.transform[5] : null;
@@ -105,7 +113,12 @@ export async function extractPdfText(
           lines.push(currentLine.trim());
           currentLine = "";
         }
-        currentLine += (currentLine && str && !currentLine.endsWith(" ") && !str.startsWith(" ") ? " " : "") + str;
+        const x = item.transform?.[4];
+        const spaceThreshold = Math.max(0.8, Math.abs(item.transform?.[0] || 10) * 0.12);
+        const separated = previousEnd === undefined || x === undefined || x - previousEnd > spaceThreshold;
+        if (currentLine && str && separated && !/\s$/.test(currentLine) && !/^\s/.test(str)) currentLine += " ";
+        currentLine += str;
+        if (x !== undefined && item.width !== undefined) previousEnd = x + item.width;
         if (item.hasEOL && currentLine.trim()) {
           lines.push(currentLine.trim());
           currentLine = "";
@@ -113,7 +126,34 @@ export async function extractPdfText(
         if (y !== null) lastY = y;
       }
       if (currentLine.trim()) lines.push(currentLine.trim());
-      pages.push(lines.join("\n"));
+      let text = lines.join("\n");
+      // A scan may still have a selectable page number or footer.
+      if (options.recognizeScans && text.replace(/\s/g, "").length < 32) {
+        if (ocrPages >= 10) {
+          throw new PdfExtractError("OCR_LIMIT", "For scanned résumés, import up to ten scanned pages at a time.");
+        }
+        if (!worker) {
+          const { createWorker } = await import("tesseract.js");
+          const { default: { langPath } } = await import("@tesseract.js-data/eng");
+          worker = await createWorker("eng", 1, { langPath, cacheMethod: "none" });
+        }
+        ocrPages++;
+        const size = page.getViewport({ scale: 1 });
+        const viewport = page.getViewport({ scale: Math.min(2.5, 2400 / Math.max(size.width, size.height)) });
+        const factory = doc.canvasFactory as {
+          create(width: number, height: number): { canvas: HTMLCanvasElement & { toBuffer(format: string): Buffer } };
+          destroy(target: { canvas: HTMLCanvasElement }): void;
+        };
+        const target = factory.create(Math.ceil(viewport.width), Math.ceil(viewport.height));
+        try {
+          await page.render({ canvas: target.canvas, viewport }).promise;
+          const recognized = await worker.recognize(target.canvas.toBuffer("image/png"));
+          if (recognized.data.text.trim().length > text.trim().length) text = recognized.data.text.trim();
+        } finally {
+          factory.destroy(target);
+        }
+      }
+      pages.push(text);
     }
 
     const text = pages.join("\n\n").trim();
@@ -128,8 +168,9 @@ export async function extractPdfText(
       text,
       pageCount: doc.numPages,
       pages,
+      ocrPages,
     };
   } finally {
-    await doc.destroy();
+    try { await worker?.terminate(); } finally { await doc.destroy(); }
   }
 }

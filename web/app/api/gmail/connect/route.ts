@@ -2,7 +2,7 @@ import { apiError, checkOrigin } from "../../../lib/db";
 import {
   buildGoogleAuthUrl,
   createPkcePair,
-  isLocalOrigin,
+  localCallbackOrigin,
   loadOAuthClientConfig,
 } from "../../../lib/gmailAuth";
 
@@ -23,9 +23,8 @@ export async function POST(request: Request) {
     );
   }
 
-  const reqUrl = new URL(request.url);
-  const origin = `${reqUrl.protocol}//${reqUrl.host}`;
-  if (!isLocalOrigin(origin)) {
+  const origin = localCallbackOrigin(request);
+  if (!origin) {
     return apiError("OAuth callbacks are restricted to localhost / 127.0.0.1.", 403);
   }
 

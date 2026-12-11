@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { db } from "../../../lib/db";
 import {
   exchangeCodeForTokens,
-  isLocalOrigin,
+  localCallbackOrigin,
   loadOAuthClientConfig,
   parseGrantedScopes,
   saveAccountToken,
@@ -34,8 +34,8 @@ function redirectHome(origin: string, query: string) {
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
-  const origin = `${url.protocol}//${url.host}`;
-  if (!isLocalOrigin(origin)) {
+  const origin = localCallbackOrigin(request);
+  if (!origin) {
     return new Response("Forbidden origin", { status: 403 });
   }
 
@@ -71,7 +71,7 @@ export async function GET(request: Request) {
   if (
     saved.state !== state ||
     Date.now() - saved.createdAt > 10 * 60_000 ||
-    !isLocalOrigin(saved.redirectUri)
+    saved.redirectUri !== `${origin}/api/gmail/callback`
   ) {
     return redirectHome(origin, "?gmail_error=invalid_state");
   }

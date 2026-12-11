@@ -18,6 +18,8 @@ import {
   type ListItemDiff,
   type ProfileImportDiff,
   emptyProfile,
+  diffProfileImport,
+  parseResumeTextToProfile,
   validateProfile,
 } from "./profile";
 
@@ -83,6 +85,11 @@ export function ProfileView({ profile, version, demo, busy, onSave }: Props) {
   const [statusMsg, setStatusMsg] = useState("");
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState("");
+  const [filename, setFilename] = useState("");
+  const [sourceText, setSourceText] = useState("");
+  const [readSummary, setReadSummary] = useState("");
+  const [sourceOpen, setSourceOpen] = useState(false);
+  const [initialCount, setInitialCount] = useState(0);
   const [diff, setDiff] = useState<ProfileImportDiff | null>(null);
   const [contactEdits, setContactEdits] = useState<Record<string, string>>({});
   const fileRef = useRef<HTMLInputElement>(null);
@@ -118,6 +125,11 @@ export function ProfileView({ profile, version, demo, busy, onSave }: Props) {
 
   async function handlePdfUpload(file: File | undefined) {
     if (!file) return;
+    setFilename(file.name);
+    setSourceText("");
+    setSourceOpen(false);
+    setReadSummary("");
+    setDiff(null);
     setImportError("");
     setStatusMsg("");
     setImporting(true);
@@ -137,12 +149,9 @@ export function ProfileView({ profile, version, demo, busy, onSave }: Props) {
         );
         return;
       }
-      setDiff(result.diff);
-      const initialEdits: Record<string, string> = {};
-      for (const c of result.diff.contact as ContactFieldDiff[]) {
-        initialEdits[c.field] = c.proposedValue;
-      }
-      setContactEdits(initialEdits);
+      setSourceText(result.extractedText);
+      setReadSummary(`${result.pageCount} page${result.pageCount === 1 ? "" : "s"} read${result.ocrPages ? ` · English OCR on ${result.ocrPages} page(s)` : ""}`);
+      reviewImport(result.diff);
     } catch {
       setImportError(
         "Could not read the uploaded PDF. Check the file or enter details manually.",
@@ -151,6 +160,13 @@ export function ProfileView({ profile, version, demo, busy, onSave }: Props) {
       setImporting(false);
       if (fileRef.current) fileRef.current.value = "";
     }
+  }
+
+  function reviewImport(next: ProfileImportDiff) {
+    setDiff(next);
+    setInitialCount(Object.values(next).reduce((total, rows) => total + rows.length, 0));
+    setContactEdits(Object.fromEntries(next.contact.map(item => [item.field, item.proposedValue])));
+    setImportError("");
   }
 
   function acceptContact(item: ContactFieldDiff) {
@@ -193,7 +209,9 @@ export function ProfileView({ profile, version, demo, busy, onSave }: Props) {
         if (idx >= 0) list[idx] = { ...item.proposed, id: item.existing.id };
         else list.push(item.proposed);
       } else {
-        list.push(item.proposed);
+        list.push(list.some(existing => existing.id === item.proposed.id)
+          ? { ...item.proposed, id: crypto.randomUUID() }
+          : item.proposed);
       }
       return { ...cur, [section]: list };
     });
@@ -276,6 +294,7 @@ export function ProfileView({ profile, version, demo, busy, onSave }: Props) {
             <input
               ref={fileRef}
               type="file"
+              disabled={importing || busy}
               accept="application/pdf,.pdf"
               className="sr-only"
               id="profile-pdf-input"
@@ -292,6 +311,22 @@ export function ProfileView({ profile, version, demo, busy, onSave }: Props) {
             </button>
           </div>
         </div>
+        <div role="status" aria-live="polite" className="resumeReadStatus">
+          {importing && <><strong>Reading {filename}…</strong><progress aria-label="Reading résumé" /><small>Extracting text locally. Scanned pages use English text recognition.</small></>}
+          {readSummary && <><strong>{filename}</strong><small>{readSummary} · {pendingDiffCount} proposed changes to review</small></>}
+        </div>
+        {!importing && (filename || sourceOpen) && <div className="resumeSource">
+          <button type="button" className="textAction" aria-expanded={sourceOpen} onClick={() => setSourceOpen(!sourceOpen)}>
+            {sourceOpen ? "Hide source text" : sourceText ? "View or correct extracted text" : "Paste résumé text"}
+          </button>
+          {sourceOpen && <div>
+            <label>Résumé text<textarea rows={9} value={sourceText} onChange={e => setSourceText(e.target.value)} /></label>
+            <button type="button" className="btn" disabled={!sourceText.trim()} onClick={() => {
+              reviewImport(diffProfileImport(draft, parseResumeTextToProfile(sourceText)));
+              setReadSummary("Reviewed from edited text");
+            }}>Review this text</button>
+          </div>}
+        </div>}
         {importError && (
           <div className="errorBox" role="alert">
             <p>{importError}</p>
@@ -446,8 +481,7 @@ export function ProfileView({ profile, version, demo, busy, onSave }: Props) {
         )}
         {diff && pendingDiffCount === 0 && (
           <p className="mt-3">
-            All PDF proposals reviewed. Save your profile below to persist
-            changes.
+            {initialCount ? "Review complete. Save your profile below to keep accepted changes." : "No new profile fields detected. Check the extracted text for missing details or fields that already match your profile."}
           </p>
         )}
       </div>

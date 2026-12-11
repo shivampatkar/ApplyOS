@@ -12,6 +12,7 @@
   "dependencies": {
     "@fontsource-variable/inter": "^5",
     "@prisma/client": "6.19.0",
+    "@tesseract.js-data/eng": "^1.0.0",
     "linkedin-automation": "file:..",
     "lucide-react": "^0.562.0",
     "next": "^16",
@@ -19,6 +20,7 @@
     "playwright": "^1.50.0",
     "react": "^19",
     "react-dom": "^19",
+    "tesseract.js": "^7.0.0",
     "three": "^0.187.0"
   },
   "devDependencies": {

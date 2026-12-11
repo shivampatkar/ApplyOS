@@ -361,36 +361,36 @@ const sectionHeaders: { pattern: RegExp; key: string }[] = [
   {
     key: "summary",
     pattern:
-      /^(?:career\s+objective|objective|summary|profile|about(?:\s+me)?)\s*:?$/i,
+      /^(?:career objective|objective|(?:professional |career |profile )?summary|(?:professional )?profile|about(?: me)?)$/i,
   },
   {
     key: "skills",
-    pattern: /^(?:technical\s+skills|skills|core\s+competencies|tech\s+stack)\s*:?$/i,
+    pattern: /^(?:(?:technical|professional|key|core|programming) skills|skills(?: (?:and|&) tools)?|core competencies|technologies|tech(?:nology)? stack)$/i,
   },
   {
     key: "experience",
     pattern:
-      /^(?:work\s+experience|professional\s+experience|experience|employment)\s*:?$/i,
+      /^(?:(?:(?:work|professional|relevant|industry|internship) )?experiences?|employment(?: history)?|work history|internships?)$/i,
   },
   {
     key: "projects",
-    pattern: /^(?:selected\s+projects|projects|key\s+projects)\s*:?$/i,
+    pattern: /^(?:(?:selected|personal|academic|key|technical|major) )?projects?$/i,
   },
   {
     key: "education",
-    pattern: /^(?:education|academic\s+background|academics)\s*:?$/i,
+    pattern: /^(?:education(?:al qualifications?)?|academic (?:background|qualifications?)|academics)$/i,
   },
   {
     key: "achievements",
     pattern:
-      /^(?:achievements|awards|honors|certifications|accomplishments)\s*:?$/i,
+      /^(?:achievements|awards|honors|certifications|accomplishments)(?: (?:and|&) (?:achievements|awards|honors|certifications))?$/i,
   },
 ];
 
 function detectSection(line: string): string | null {
   const clean = line.replace(/[─_=•·]+/g, " ").trim();
   for (const { pattern, key } of sectionHeaders) {
-    if (pattern.test(clean)) return key;
+    if (pattern.test(clean) || pattern.test(clean.replace(/\b(?:[A-Z] ){2,}[A-Z]\b/g, word => word.replace(/ /g, "")))) return key;
   }
   return null;
 }
@@ -414,6 +414,7 @@ function splitDateRange(text: string): {
 
 export function parseResumeTextToProfile(rawText: string): ProfileData {
   const out = emptyProfile();
+  rawText = rawText.normalize("NFKC").replace(/\u00ad/g, "");
   const lines = rawText
     .replace(/\r/g, "")
     .split("\n")
@@ -427,7 +428,7 @@ export function parseResumeTextToProfile(rawText: string): ProfileData {
     out.contact.email = emailMatch[0].toLowerCase();
     out.contactSources.email = "pdf";
   }
-  const phoneMatch = rawText.match(/(?:\+?\d[\d\s()-]{8,16}\d)/);
+  const phoneMatch = rawText.match(/(?:\+?\d[\d ()-]{8,16}\d)/);
   if (phoneMatch) {
     out.contact.phone = phoneMatch[0].replace(/\s+/g, " ").trim();
     out.contactSources.phone = "pdf";
@@ -461,10 +462,13 @@ export function parseResumeTextToProfile(rawText: string): ProfileData {
   const sections: Record<string, string[]> = {};
   let activeSection = "";
   for (const line of lines) {
-    const sec = detectSection(line);
+    const colon = line.indexOf(":");
+    const projectStack = activeSection === "projects" && colon > 0 && /^(?:tech(?:nology)? stack|technologies(?: used)?)\s*:/i.test(line);
+    const sec = projectStack ? null : detectSection(colon < 0 ? line : line.slice(0, colon));
     if (sec) {
       activeSection = sec;
       sections[activeSection] ??= [];
+      if (colon >= 0 && line.slice(colon + 1).trim()) sections[activeSection].push(line.slice(colon + 1).trim());
       continue;
     }
     if (!activeSection) headerLines.push(line);
@@ -548,6 +552,13 @@ export function parseResumeTextToProfile(rawText: string): ProfileData {
     for (const line of sections.experience) {
       const isBullet = /^[•\-*▪]\s*/.test(line);
       const dates = splitDateRange(line);
+      if (current && !isBullet && dates.startDate && !current.startDate && !current.bullets.length &&
+          !/\b(?:Developer|Engineer|Intern|Architect|Manager|Lead)\b/i.test(line)) {
+        Object.assign(current, dates);
+        const beforeDate = line.slice(0, line.indexOf(dates.startDate)).replace(/[|·,\s–—-]+$/, "");
+        if (beforeDate && !current.company) current.company = beforeDate;
+        continue;
+      }
       if (!isBullet && (dates.startDate || /\b(?:Developer|Engineer|Intern|Architect|Manager|Lead)\b/i.test(line))) {
         if (!current || dates.startDate || current.bullets.length > 0) {
           const cleanTitle = line
@@ -608,6 +619,11 @@ export function parseResumeTextToProfile(rawText: string): ProfileData {
     let current: ProjectItem | null = null;
     for (const line of sections.projects) {
       const isBullet = /^[•\-*▪]\s*/.test(line);
+      const stack = line.match(/^(?:tech(?:nology)? stack|technologies(?: used)?|tools)\s*:\s*(.+)/i);
+      if (current && stack) {
+        current.techStack = stack[1].split(/[,|;]/).map(s => s.trim()).filter(Boolean);
+        continue;
+      }
       if (!isBullet && (!current || current.bullets.length > 0 || line.includes(":"))) {
         const clean = line.replace(/\s+(?:GitHub|Live Portal|Google Play|APK).*$/i, "").trim();
         current = {

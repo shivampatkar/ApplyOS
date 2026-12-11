@@ -37,6 +37,21 @@ function makeJob(overrides = {}) {
   };
 }
 
+test("résumé aliases, inline skills, and separately dated positions stay grouped", () => {
+  const profile = parseResumeTextToProfile([
+    "Asha Rao", "Professional Summary: Mobile developer",
+    "Technical Skills: React, TypeScript", "Internships", "Software Engineer",
+    "Bright Labs | Jan 2024 - Dec 2024", "- Built a mobile app.",
+    "Personal Projects", "Field Notes", "Tech Stack: React, SQLite", "- Saved offline notes.",
+  ].join("\n"));
+  assert.equal(profile.contact.summary, "Mobile developer");
+  assert.deepEqual(profile.skillGroups[0].items, ["React", "TypeScript"]);
+  assert.equal(profile.experiences.length, 1);
+  assert.equal(profile.experiences[0].company, "Bright Labs");
+  assert.equal(profile.experiences[0].startDate, "Jan 2024");
+  assert.deepEqual(profile.projects[0].techStack, ["React", "SQLite"]);
+});
+
 test("profile manual edits survive conflicting PDF import diff", () => {
   const manual = emptyProfile();
   manual.contact.fullName = "Riya Sharma";

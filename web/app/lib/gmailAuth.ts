@@ -106,6 +106,16 @@ export function isLocalOrigin(origin: string): boolean {
   }
 }
 
+// Next can normalize request.url to localhost even when the browser used 127.0.0.1.
+// OAuth must return to the host that received the state cookie.
+export function localCallbackOrigin(request: Request): string | null {
+  const url = new URL(request.url);
+  const host = request.headers.get("host") ?? url.host;
+  if (!/^(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/i.test(host)) return null;
+  const origin = `${url.protocol}//${host}`;
+  return isLocalOrigin(origin) ? new URL(origin).origin : null;
+}
+
 export function createPkcePair(): {
   state: string;
   codeVerifier: string;

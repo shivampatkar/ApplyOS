@@ -63,6 +63,8 @@ Use a local Next.js app with TypeScript, Prisma and SQLite. Follow Jellykit’s 
 
 ## Phase 4 checks
 
+- Résumé import now reads sparse or image-only pages using bundled local English OCR. Profile review shows the source text and lets the user correct it before accepting changes. Verified with synthetic selectable-text and image-only résumés. Verification against the reported personal résumé is pending receipt of the file.
+
 - Final verification on 2026-12-11 passed the baseline pipeline, 7 matching tests, 11 preparation tests, 10 Gmail tests and the production build. Headless Chrome loaded the supplied logo in desktop and mobile navigation. The served favicon, app icon and Apple touch icon matched the supplied files.
 
 - 2026-12-11 · Fixed recipient and attachment verification, uncertain send handling, duplicate recovery after timeouts, paginated resync, unrelated-mail retention and restore validation. Added opt-in server-side sync plus the supplied dashboard, README and browser icons. The expanded mock suite covers these cases with disposable SQLite workspaces.
