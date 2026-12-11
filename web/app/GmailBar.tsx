@@ -133,6 +133,7 @@ export function GmailBar({
                 <input
                   type="checkbox"
                   checked={autoSync}
+                  disabled={busy}
                   onChange={(e) => onToggleAutoSync(e.target.checked)}
                 />
                 Auto-sync

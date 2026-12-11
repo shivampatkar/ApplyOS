@@ -26,6 +26,7 @@ export async function POST(request: Request) {
     where: { id: account.id },
     data: {
       status: "disconnected",
+      autoSync: false,
       lastSyncError: "",
       nextRetryAt: null,
     },

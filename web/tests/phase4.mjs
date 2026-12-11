@@ -25,6 +25,7 @@ process.env.APPLYOS_GMAIL_TOKEN_PATH = TMP_TOKENS;
     "20261210051323_phase3_preparation",
     "20261210060902_revision_submission_lock",
     "20261210140256_phase4_gmail",
+    "20261210180000_gmail_sync_safety",
   ];
   for (const dir of migDirs) {
     sqlDb.exec(
@@ -58,6 +59,7 @@ const { sampleProfile } = await import("../app/profile.ts");
 const { preview, defaults } = await import("../app/matching.ts");
 const { backupWorkspace } = await import("../scripts/backup.mjs");
 const { restoreWorkspace } = await import("../scripts/restore.mjs");
+const { syncEnabledAccounts } = await import("../app/lib/gmailWorker.ts");
 
 test.after(async () => {
   await db.$disconnect();
@@ -94,7 +96,10 @@ function createMockGmail(emailAddress = "me@applyos.test") {
         bodyText = Buffer.from(b64Body.replace(/\s+/g, ""), "base64").toString("utf8");
       }
     }
-    return { to, subject, msgId, draftKey, bodyText };
+    const pdfPart = raw.split(`--${boundary}`).find(p=>p.includes("application/pdf"));
+    const pdfData = pdfPart?.split(/\r?\n\r?\n/)[1]?.replace(/\s/g,"");
+    const parts = pdfData ? [{ filename: "resume.pdf", mimeType: "application/pdf", body: {data: pdfData} }] : [];
+    return { to, subject, msgId, draftKey, bodyText, parts };
   }
 
   const transport = {
@@ -120,6 +125,7 @@ function createMockGmail(emailAddress = "me@applyos.test") {
               { name: "X-ApplyOS-Draft-Key", value: parsed.draftKey },
             ],
             mimeType: "text/plain",
+            parts: parsed.parts,
             body: { data: Buffer.from(parsed.bodyText, "utf8").toString("base64url") },
           },
         },
@@ -146,6 +152,7 @@ function createMockGmail(emailAddress = "me@applyos.test") {
         { name: "Message-ID", value: parsed.msgId },
         { name: "X-ApplyOS-Draft-Key", value: parsed.draftKey },
       ];
+      existing.message.payload.parts = parsed.parts;
       existing.message.payload.body = {
         data: Buffer.from(parsed.bodyText, "utf8").toString("base64url"),
       };
@@ -182,6 +189,9 @@ function createMockGmail(emailAddress = "me@applyos.test") {
       return {
         messages: list.map((m) => ({ id: m.id, threadId: m.threadId })),
       };
+    },
+    async getThread(_token, threadId) {
+      return { messages: [...messages.values()].filter(msg => msg.threadId === threadId) };
     },
     async getMessage(_token, id) {
       const m = messages.get(id);
@@ -962,6 +972,16 @@ test("backup and restore verify SQLite, revision links, PDF SHA-256 hashes, and 
     uploadsDir: path.join(restoreTargetDir, "resumes"),
   });
   assert.ok(restored.checkedRevisions >= 1);
+  const original = fs.readFileSync(restored.restoredDb);
+  const damaged = Object.keys(manifest.pdfHashes).at(-1);
+  fs.writeFileSync(path.join(backupDir, "resumes", damaged), "damaged");
+  const scratch = path.join(restoreTargetDir, "scratch.db");
+  fs.writeFileSync(scratch, "existing workspace");
+  await assert.rejects(restoreWorkspace({
+    sourceDir: backupDir, dbPath: scratch, uploadsDir: restored.restoredUploads,
+  }), /integrity check failed/);
+  assert.equal(fs.readFileSync(scratch,"utf8"), "existing workspace");
+  assert.deepEqual(fs.readFileSync(restored.restoredDb), original);
 });
 
 test("Phase 4 additive migration preserves existing Phase 3 profile, jobs, events, and revisions", () => {
@@ -1012,4 +1032,107 @@ test("Phase 4 additive migration preserves existing Phase 3 profile, jobs, event
 
   sqlDb.close();
   fs.rmSync(migDir, { recursive: true, force: true });
+});
+
+async function reviewFixture() {
+  const pdf = await seedProfileAndPdf();
+  const email = randomUUID() + "@applyos.test";
+  const account = await seedAccount(email);
+  const mock = createMockGmail(email);
+  const opening = await seedOpeningWithRevision({role:"Frontend Developer",pdf});
+  const create = (clientRequestId = randomUUID()) => createOrUpdateGmailDraft({
+    accountId:account.id, opportunityId:opening.oppId, revisionId:opening.revId,
+    transport: mock.transport, clientRequestId,
+  });
+  const sync = (forceFullResync = false) => reconcileGmailAccount({
+    accountId:account.id,transport:mock.transport,forceFullResync,
+  });
+  return {pdf, account, mock, opening, create, sync};
+}
+
+test("uncertain sends never mark applied, lock a revision or count as sent", async () => {
+  for (const problem of ["recipient", "extra recipient", "PDF", "unreadable", "weak match"]) {
+    const {pdf, mock, opening, create, sync} = await reviewFixture();
+    const { draft } = await create();
+    const msg = mock.sendDraft(draft.gmailDraftId, {
+      to: problem === "recipient" ? "other@acme.test" :
+          problem === "extra recipient" ? "hr@acme.test, other@acme.test" : draft.recipient,
+      attachmentBytes: problem === "PDF" ? Buffer.from("different") : pdf.pdfBytes,
+    });
+    if (problem === "unreadable") mock.attachments.clear();
+    if (problem === "weak match") {
+      msg.threadId = "unknown";
+      msg.payload.headers = msg.payload.headers.filter(h=>!["X-ApplyOS-Draft-Key","Message-ID"].includes(h.name));
+    }
+    const result = await sync();
+    assert.equal(result.synced, true);
+    assert.equal(result.sentConfirmed,0,problem);
+    const job = await db.opportunity.findUnique({
+      where:{id:opening.oppId}, include:{revisions:true,drafts:true,threadEvents:true},
+    });
+    assert.equal(job.status,"Ready");
+    assert.equal(job.appliedRevisionId,null);
+    assert.equal(job.revisions[0].firstSubmittedAt,null);
+    assert.equal(job.drafts[0].status,"needs_review");
+    assert.equal(job.threadEvents[0].classification,"sent_uncertain");
+    assert.equal((await create()).status,"needs_review");
+    assert.equal(mock.drafts.size,0);
+  }
+});
+
+test("lost response and incomplete listings cannot duplicate a draft, and later pages recover it", async () => {
+  const {mock,create} = await reviewFixture();
+  const list = mock.transport.listDrafts;
+  mock.transport.listDrafts = async()=>({drafts:[]});
+  mock.setTimeoutNextCreate();
+  const request = randomUUID();
+  assert.equal((await create(request)).status,"needs_review");
+  assert.equal((await create(request)).status,"needs_review");
+  assert.equal((await create()).status,"needs_review");
+  assert.equal(mock.drafts.size,1);
+  mock.transport.listDrafts = async (_token,_q,page)=>page ? list() : {drafts:[],nextPageToken:"page2"};
+  assert.equal((await create()).recovered,true);
+  assert.equal(mock.drafts.size,1);
+});
+
+test("Gmail-side recipient and attachment edits require replacement confirmation", async () => {
+  const {mock, create} = await reviewFixture();
+  const {draft} = await create();
+  const payload = mock.drafts.get(draft.gmailDraftId).message.payload;
+  const to = payload.headers.find(h=>h.name==="To");
+  to.value = "changed@acme.test";
+  assert.equal((await create()).status,"confirm_replace");
+  to.value = draft.recipient;
+  payload.parts[0].body.data = Buffer.from("changed").toString("base64url");
+  assert.equal((await create()).status,"confirm_replace");
+  payload.parts = [];
+  assert.equal((await create()).status,"confirm_replace");
+});
+
+test("opted-in server sync recovers later pages, skips unrelated mail and respects disconnect", async () => {
+  const {account, pdf, mock, create, opening, sync} = await reviewFixture();
+  const {draft} = await create();
+  const sent = mock.sendDraft(draft.gmailDraftId,{attachmentBytes:pdf.pdfBytes});
+  const unrelated = mock.addIncoming({threadId:"other",from:"friend@private.test",subject:"Personal",body:"Unrelated"});
+  const reply = mock.addIncoming({threadId:sent.threadId,from:draft.recipient,subject:"Re: Position",body:"Can you chat tomorrow?"});
+  reply.internalDate = String(Number(sent.internalDate)+1000);
+  mock.transport.getThread = async()=>({messages:[]});
+  mock.transport.listMessages = async (_t,_q,_limit,page)=>page ?
+    {messages:[sent,reply]} : {messages:[unrelated],nextPageToken:"page2"};
+  mock.setExpireNextHistory();
+  const calls = [];
+  const tick = () => syncEnabledAccounts(async options=>{
+    calls.push(options.accountId);
+    return sync();
+  });
+  await tick();
+  assert.deepEqual(calls,[]);
+  await db.gmailAccount.update({where:{id:account.id},data:{autoSync:true}});
+  await tick();
+  const job = await db.opportunity.findUnique({where:{id:opening.oppId}});
+  assert.equal(job.status,"Replied");
+  assert.equal(await db.gmailThreadEvent.count({where:{accountId:account.id}}),2);
+  await db.gmailAccount.update({where:{id:account.id},data:{status:"disconnected"}});
+  await tick();
+  assert.deepEqual(calls,[account.id]);
 });

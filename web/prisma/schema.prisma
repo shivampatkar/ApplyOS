@@ -98,6 +98,7 @@ model GmailAccount {
   status               String
   draftScopeGranted    Boolean            @default(false)
   trackingScopeGranted Boolean            @default(false)
+  autoSync             Boolean            @default(false)
   historyId            String             @default("")
   lastSyncedAt         DateTime?
   lastSyncError        String             @default("")

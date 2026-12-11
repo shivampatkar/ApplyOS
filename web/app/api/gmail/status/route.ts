@@ -34,6 +34,7 @@ export async function GET() {
         status,
         draftScopeGranted: acc.draftScopeGranted,
         trackingScopeGranted: acc.trackingScopeGranted,
+        autoSync: acc.autoSync,
         historyId: acc.historyId,
         lastSyncedAt: acc.lastSyncedAt ? acc.lastSyncedAt.toISOString() : null,
         lastSyncError:

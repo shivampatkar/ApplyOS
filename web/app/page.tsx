@@ -2,7 +2,6 @@
 
 import { useState, useEffect, useRef } from "react";
 import {
-  Layers,
   LayoutGrid,
   Inbox,
   Send,
@@ -50,6 +49,7 @@ import { BatchDraftModal } from "./BatchDraftModal";
 import { Details, Editor, Panel, Destination } from "./Detail";
 import { GmailBar } from "./GmailBar";
 import { ImportPosts } from "./ImportPosts";
+import navbarLogo from "./applyos-navbar.png";
 import { PreparePanel } from "./PreparePanel";
 import { ProfileView } from "./ProfileView";
 import { emptyProfile, sampleProfile } from "./profile";
@@ -209,7 +209,7 @@ export default function Dashboard() {
   const [gmailAccount, setGmailAccount] = useState<GmailAccountSummary | null>(null);
   const [credentialsConfigured, setCredentialsConfigured] = useState(false);
   const [demoGmailAccount, setDemoGmailAccount] = useState<GmailAccountSummary | null>(null);
-  const [autoSync, setAutoSync] = useState(false);
+  const autoSync = Boolean(gmailAccount?.autoSync);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [batchDrafting, setBatchDrafting] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -287,7 +287,13 @@ export default function Dashboard() {
     }
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") {
-        handleGmailSync(false, true);
+        // Gmail requests run on the server. Refresh just the visible queue.
+        Promise.all([fetch("/api/jobs"), fetch("/api/gmail/status")])
+          .then(async ([jobs, gmail]) => {
+            if (jobs.ok) setJobs(await jobs.json());
+            if (gmail.ok) setGmailAccount((await gmail.json()).activeAccount);
+          })
+          .catch(() => setError("Could not refresh the dashboard."));
       }
     }, 60_000);
     return () => clearInterval(timer);
@@ -538,11 +544,32 @@ export default function Dashboard() {
         setError(d.message || "Could not disconnect Gmail.");
         return;
       }
-      setAutoSync(false);
       await load();
       setToast({ text: "Gmail disconnected. Manual tracking remains active." });
     } catch {
       setError("Could not disconnect Gmail.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function toggleAutoSync(enabled: boolean) {
+    if (demo) {
+      setDemoGmailAccount(current => current && { ...current, autoSync: enabled });
+      return;
+    }
+    if (!gmailAccount || busy) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/gmail/sync", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accountId: gmailAccount.id, autoSync: enabled }),
+      });
+      if (!res.ok) throw new Error();
+      setGmailAccount({ ...gmailAccount, autoSync: enabled });
+      setToast({ text: enabled ? "Gmail sync runs while the local server is on" : "Automatic sync off" });
+    } catch {
+      setError("Could not save the Gmail sync preference.");
     } finally {
       setBusy(false);
     }
@@ -637,10 +664,7 @@ export default function Dashboard() {
   const nav = (
     <>
       <div className="brand">
-        <span>
-          <Layers />
-        </span>
-        ApplyOS
+        <img src={navbarLogo.src} width={navbarLogo.width} height={navbarLogo.height} alt="ApplyOS" />
       </div>
       <nav aria-label="Workspace">
         {views.map((v, i) => {
@@ -811,9 +835,9 @@ export default function Dashboard() {
             metrics={metrics}
             demo={!!demo}
             busy={busy}
-            autoSync={autoSync}
+            autoSync={Boolean(activeGmailAccount?.autoSync)}
             activeFilter={status}
-            onToggleAutoSync={setAutoSync}
+            onToggleAutoSync={toggleAutoSync}
             onConnect={handleGmailConnect}
             onDisconnect={handleGmailDisconnect}
             onSync={handleGmailSync}

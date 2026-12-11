@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 export class GmailApiError extends Error {
   status: number;
   code: string;
@@ -63,7 +65,8 @@ export type GmailTransport = {
   listDrafts(
     accessToken: string,
     q?: string,
-  ): Promise<{ drafts?: Array<{ id: string; message: { id: string; threadId: string } }> }>;
+    pageToken?: string,
+  ): Promise<{ drafts?: Array<{ id: string; message: { id: string; threadId: string } }>; nextPageToken?: string }>;
   listHistory(
     accessToken: string,
     startHistoryId: string,
@@ -73,8 +76,10 @@ export type GmailTransport = {
     accessToken: string,
     q: string,
     maxResults?: number,
-  ): Promise<{ messages?: Array<{ id: string; threadId: string }> }>;
+    pageToken?: string,
+  ): Promise<{ messages?: Array<{ id: string; threadId: string }>; nextPageToken?: string }>;
   getMessage(accessToken: string, messageId: string): Promise<GmailRawMessage>;
+  getThread(accessToken: string, threadId: string): Promise<{ messages?: Array<{ id: string }> }>;
   getAttachment(accessToken: string, messageId: string, attachmentId: string): Promise<Buffer>;
 };
 
@@ -86,6 +91,7 @@ async function gmailFetch<T>(
   init?: RequestInit,
 ): Promise<T> {
   const res = await fetch(`${GMAIL_BASE}${path}`, {
+    signal: AbortSignal.timeout(30_000),
     ...init,
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -132,8 +138,9 @@ export function createFetchGmailTransport(): GmailTransport {
         body: JSON.stringify({ message: { raw: rawMime } }),
       });
     },
-    listDrafts(accessToken, q) {
+    listDrafts(accessToken, q, pageToken) {
       const params = new URLSearchParams();
+      if (pageToken) params.set("pageToken", pageToken);
       if (q) params.set("q", q);
       const qs = params.toString();
       return gmailFetch(accessToken, `/drafts${qs ? `?${qs}` : ""}`);
@@ -143,11 +150,12 @@ export function createFetchGmailTransport(): GmailTransport {
       if (pageToken) params.set("pageToken", pageToken);
       return gmailFetch(accessToken, `/history?${params.toString()}`);
     },
-    listMessages(accessToken, q, maxResults = 25) {
+    listMessages(accessToken, q, maxResults = 25, pageToken) {
       const params = new URLSearchParams({
         q,
         maxResults: String(maxResults),
       });
+      if (pageToken) params.set("pageToken", pageToken);
       return gmailFetch(accessToken, `/messages?${params.toString()}`);
     },
     getMessage(accessToken, messageId) {
@@ -155,6 +163,9 @@ export function createFetchGmailTransport(): GmailTransport {
         accessToken,
         `/messages/${encodeURIComponent(messageId)}?format=full`,
       );
+    },
+    getThread(accessToken, threadId) {
+      return gmailFetch(accessToken, `/threads/${encodeURIComponent(threadId)}?format=minimal&fields=messages(id)`);
     },
     async getAttachment(accessToken, messageId, attachmentId) {
       const data = await gmailFetch<{ data?: string }>(
@@ -181,6 +192,33 @@ export function getHeaderValue(
   if (!headers) return "";
   const target = name.toLowerCase();
   return headers.find((h) => h.name.toLowerCase() === target)?.value || "";
+}
+
+export function matchesRecipient(message: GmailRawMessage, expected: string) {
+  const headers = message.payload?.headers ?? [];
+  const to = headers.filter(h => h.name.toLowerCase() === "to");
+  if (to.length !== 1 || headers.some(h => /^(cc|bcc)$/i.test(h.name) && h.value.trim())) return false;
+  const value = to[0].value.trim();
+  const address = value.match(/^(?:"[^"]*"|[^<>,;]*)\s*<([^<>]+)>$/)?.[1] ?? value;
+  return address.trim().toLowerCase() === expected.trim().toLowerCase();
+}
+
+// A missing, extra or unreadable attachment cannot verify the approved PDF.
+export async function attachmentHash(
+  message: GmailRawMessage,
+  transport: GmailTransport,
+  token: string,
+) {
+  const parts = collectAttachments(message.payload);
+  if (parts.length !== 1) return "";
+  const part = parts[0];
+  if (!part.mimeType.includes("pdf") && !/\.pdf$/i.test(part.filename)) return "";
+  const bytes = part.data
+    ? decodeBase64Url(part.data)
+    : part.attachmentId
+      ? await transport.getAttachment(token, message.id, part.attachmentId)
+      : null;
+  return bytes?.length ? createHash("sha256").update(bytes).digest("hex") : "";
 }
 
 export function extractPlainTextFromPart(part?: GmailMessagePart): string {

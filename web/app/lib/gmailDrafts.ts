@@ -8,6 +8,8 @@ import {
 } from "./gmailAuth.ts";
 import {
   createFetchGmailTransport,
+  matchesRecipient,
+  attachmentHash,
   extractPlainTextFromPart,
   getHeaderValue,
   GmailApiError,
@@ -209,6 +211,8 @@ export async function evaluateDraftReadiness(params: {
     };
   }
 
+  if (opp.archived || ["Applied", "Replied"].includes(opp.status)) reasons.push("This opening is archived or already submitted.");
+
   const targetRevision = params.revisionId
     ? opp.revisions.find((r) => r.id === params.revisionId)
     : opp.revisions[0];
@@ -364,81 +368,53 @@ export async function reconcileUncertainDraft(params: {
   transport: GmailTransport;
 }) {
   const row = await db.gmailDraft.findUnique({ where: { id: params.draftId } });
-  if (!row) return null;
+  if (!row || row.accountId !== params.account.id) throw new Error("Unknown draft attempt.");
+  if (row.sentUncertain) return { recovered: false, draft: row };
 
-  const list = await params.transport.listDrafts(params.accessToken);
-  for (const cand of list.drafts || []) {
-    try {
-      const full = await params.transport.getDraft(params.accessToken, cand.id);
+  let pageToken: string | undefined;
+  do {
+    const list = await params.transport.listDrafts(params.accessToken, undefined, pageToken);
+    for (const candidate of list.drafts ?? []) {
+      const full = await params.transport.getDraft(params.accessToken, candidate.id);
       const headers = full.message.payload?.headers;
-      const keyHeader = getHeaderValue(headers, "X-ApplyOS-Draft-Key");
-      const msgIdHeader = getHeaderValue(headers, "Message-ID");
-      const toHeader = getHeaderValue(headers, "To").toLowerCase();
-      const subjHeader = getHeaderValue(headers, "Subject");
-
-      const matched =
-        keyHeader === row.id ||
-        (msgIdHeader && msgIdHeader.includes(row.rfcMessageId)) ||
-        (toHeader.includes(row.recipient.toLowerCase()) &&
-          subjHeader === row.subjectSnapshot);
-
-      if (matched) {
-        const gmailLink = buildGmailDraftLink(
-          params.account.emailAddress,
-          full.id,
-          full.message.id,
-        );
-        const updated = await db.$transaction(async (tx) => {
-          const d = await tx.gmailDraft.update({
-            where: { id: row.id },
-            data: {
-              status: "drafted",
-              gmailDraftId: full.id,
-              gmailMessageId: full.message.id,
-              gmailThreadId: full.message.threadId,
-              gmailLink,
-              lastError: "",
-            },
-          });
-          await tx.event.create({
-            data: {
-              opportunityId: row.opportunityId,
-              label: "Recovered existing Gmail draft",
-            },
-          });
-          return d;
-        });
-        return { recovered: true, draft: updated };
+      const key = getHeaderValue(headers, "X-ApplyOS-Draft-Key");
+      const messageId = getHeaderValue(headers, "Message-ID").replace(/[<>]/g, "");
+      if (key !== row.id && (!row.rfcMessageId || messageId !== row.rfcMessageId)) continue;
+      if (!matchesRecipient(full.message, row.recipient) ||
+          getHeaderValue(headers, "Subject") !== row.subjectSnapshot ||
+          extractPlainTextFromPart(full.message.payload).trim() !== row.bodySnapshot.trim() ||
+          await attachmentHash(full.message, params.transport, params.accessToken) !== row.attachmentSha256) {
+        return { recovered: false, draft: row };
       }
-    } catch {
-      // Skip inaccessible draft candidate.
+      const draft = await db.$transaction(async tx => {
+        const updated = await tx.gmailDraft.update({
+          where: { id: row.id, status: { in: ["creating", "needs_review"] }, sentUncertain: false },
+          data: {
+            status: "drafted", gmailDraftId: full.id, gmailMessageId: full.message.id,
+            gmailThreadId: full.message.threadId,
+            gmailLink: buildGmailDraftLink(params.account.emailAddress, full.id, full.message.id),
+            lastError: "",
+          },
+        });
+        await tx.event.create({ data: { opportunityId: row.opportunityId, label: "Recovered existing Gmail draft" } });
+        return updated;
+      });
+      return { recovered: true, draft };
     }
-  }
+    pageToken = list.nextPageToken;
+  } while (pageToken);
 
-  const sentSearch = await params.transport
-    .listMessages(params.accessToken, `rfc822msgid:${row.rfcMessageId}`, 5)
-    .catch(() => ({ messages: [] }));
-  if (sentSearch.messages?.length) {
-    const updated = await db.gmailDraft.update({
-      where: { id: row.id },
-      data: {
-        status: "needs_review",
-        gmailThreadId: sentSearch.messages[0].threadId,
-        gmailMessageId: sentSearch.messages[0].id,
-        lastError: "Message appears in mailbox; run Gmail sync to reconcile.",
-      },
-    });
-    return { recovered: true, draft: updated };
-  }
+  // Even a complete empty listing cannot distinguish a delayed write from
+  // a draft already sent in Gmail. Never repeat the remote create here.
+  return { recovered: false, draft: row };
+}
 
-  const failed = await db.gmailDraft.update({
-    where: { id: row.id },
-    data: {
-      status: "failed",
-      lastError: "No matching draft found in Gmail. Safe to retry.",
-    },
-  });
-  return { recovered: false, draft: failed };
+function reviewRequired(draft: { id: string; lastError: string }) {
+  return {
+    status: "needs_review" as const,
+    draft,
+    error: draft.lastError || "Gmail could not verify this attempt. Check Drafts and Sent before continuing.",
+  };
 }
 
 const draftLocks = new Map<string, Promise<unknown>>();
@@ -505,9 +481,8 @@ async function createOrUpdateGmailDraftUnlocked(params: {
     },
   });
   if (byRequest) {
-    if (byRequest.status === "drafted") {
-      return { status: "drafted" as const, draft: byRequest, idempotent: true };
-    }
+    if (byRequest.accountId !== account.id) throw new GmailApiError(409, "Draft request belongs to another account.");
+    if (byRequest.status === "sent") return reviewRequired(byRequest);
     if (byRequest.status === "creating" || byRequest.status === "needs_review") {
       const token = await getValidAccessTokenForAccount(account, {
         refreshFn: params.refreshFn,
@@ -519,9 +494,8 @@ async function createOrUpdateGmailDraftUnlocked(params: {
         accessToken: token,
         transport,
       });
-      if (rec?.recovered) {
-        return { status: "drafted" as const, draft: rec.draft, recovered: true };
-      }
+      if (rec.recovered) return { status: "drafted" as const, draft: rec.draft, recovered: true };
+      return reviewRequired(rec.draft);
     }
   }
 
@@ -573,9 +547,8 @@ async function createOrUpdateGmailDraftUnlocked(params: {
       accessToken,
       transport,
     });
-    if (rec?.recovered) {
-      return { status: "drafted" as const, draft: rec.draft, recovered: true };
-    }
+    if (rec.recovered) return { status: "drafted" as const, draft: rec.draft, recovered: true };
+    return reviewRequired(rec.draft);
   }
 
   if (activeDraft && activeDraft.status === "drafted" && activeDraft.gmailDraftId) {
@@ -595,25 +568,28 @@ async function createOrUpdateGmailDraftUnlocked(params: {
       const remoteSubject = getHeaderValue(remoteHeaders, "Subject");
       const remoteBody = extractPlainTextFromPart(remote.message.payload).trim();
       if (
-        (remoteSubject && remoteSubject !== activeDraft.subjectSnapshot) ||
-        (remoteBody && remoteBody !== activeDraft.bodySnapshot.trim())
+        !matchesRecipient(remote.message, activeDraft.recipient) ||
+        remoteSubject !== activeDraft.subjectSnapshot ||
+        remoteBody !== activeDraft.bodySnapshot.trim() ||
+        await attachmentHash(remote.message, transport, accessToken) !== activeDraft.attachmentSha256
       ) {
         remoteEdited = true;
       }
     } catch (err) {
       if (err instanceof GmailApiError && err.status === 404) {
         remoteDeleted = true;
-      }
+      } else throw err;
     }
 
     if (remoteDeleted) {
-      await db.gmailDraft.update({
+      const missing = await db.gmailDraft.update({
         where: { id: activeDraft.id },
         data: {
-          status: "deleted_remote",
-          lastError: "Previous draft was removed in Gmail.",
+          status: "needs_review",
+          lastError: "Draft missing. Sync Gmail or check Sent before creating another draft.",
         },
       });
+      return reviewRequired(missing);
     } else if (matchesPrepared && !remoteEdited) {
       return { status: "drafted" as const, draft: activeDraft, idempotent: true };
     } else if (!params.confirmReplace) {
@@ -682,23 +658,37 @@ async function createOrUpdateGmailDraftUnlocked(params: {
   const rfcMessageId = `${draftId}@applyos.local`;
   let intent;
   try {
-    intent = await db.gmailDraft.create({
-      data: {
-        id: draftId,
-        opportunityId: params.opportunityId,
-        revisionId: revision.id,
-        accountId: account.id,
-        clientRequestId: params.clientRequestId,
-        status: "creating",
-        recipient: readiness.recipient,
-        subjectSnapshot: revision.emailSubject,
-        bodySnapshot: revision.emailBody,
-        attachmentFileKey: revision.pdfFileKey,
-        attachmentSha256: readiness.sha256,
-        attachmentFilename: readiness.filename,
-        rfcMessageId,
-      },
+    const reservation = await db.$transaction(async tx => {
+      // Another server process may have reserved this opening since readiness
+      // was checked. Only the transaction that creates the intent may call Gmail.
+      const existing = await tx.gmailDraft.findFirst({
+        where: {
+          accountId: account.id, opportunityId: params.opportunityId,
+          status: { in: ["creating", "needs_review", "drafted"] },
+        },
+      });
+      if (existing) return { existing };
+      const intent = await tx.gmailDraft.create({
+        data: {
+          id: draftId,
+          opportunityId: params.opportunityId,
+          revisionId: revision.id,
+          accountId: account.id,
+          clientRequestId: params.clientRequestId,
+          status: "creating",
+          recipient: readiness.recipient,
+          subjectSnapshot: revision.emailSubject,
+          bodySnapshot: revision.emailBody,
+          attachmentFileKey: revision.pdfFileKey,
+          attachmentSha256: readiness.sha256,
+          attachmentFilename: readiness.filename,
+          rfcMessageId,
+        },
+      });
+      return { intent };
     });
+    if (reservation.existing) return reviewRequired(reservation.existing);
+    intent = reservation.intent;
   } catch (err) {
     if (
       err instanceof Prisma.PrismaClientKnownRequestError &&

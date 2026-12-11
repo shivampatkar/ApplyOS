@@ -164,6 +164,7 @@ export type PreparationRevisionRecord = {
 };
 
 export type GmailAccountSummary = {
+  autoSync?: boolean;
   id: string;
   emailAddress: string;
   status: "connected" | "needs_reconnect" | "disconnected";

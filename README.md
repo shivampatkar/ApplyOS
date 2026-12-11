@@ -1,4 +1,9 @@
-# ApplyOS
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="web/app/icon.png" width="72">
+    <img src="docs/applyos-logo.png" alt="ApplyOS" width="272">
+  </picture>
+</h1>
 
 A personal workspace for turning LinkedIn hiring posts into applications and tracking what happens next.
 
@@ -43,7 +48,9 @@ npm --prefix web run backup
 npm --prefix web run restore -- backups/applyos-<timestamp>
 ```
 
-Backups use SQLite `VACUUM INTO` into `backups/applyos-<timestamp>/`, copy `web/uploads/resumes/*.pdf`, and record SHA-256 digests in `manifest.json`. `credentials*.json` and `token*.json` are intentionally excluded from backups so secrets are never duplicated into snapshots; after restoring onto another machine or changing OAuth credentials, click **Connect Gmail** / reconnect as needed. Restore verifies PDF SHA-256 hashes and `PreparationRevision` / `appliedRevisionId` links before finishing.
+Backups include a SQLite snapshot, revision PDFs and a SHA-256 manifest. Restore checks the staged database, PDF hashes and revision links before replacing the database. A conflicting existing PDF stops the restore. Stop the app before restoring and reconnect Gmail on a new machine.
+
+**Auto-sync** saves your preference per account. While the local Next.js server runs, its worker checks opted-in accounts every minute, including when the dashboard is closed. Disconnecting turns auto-sync off. Full recovery follows every page and checks tracked threads. Unrelated mail is skipped. An uncertain send stays pending for manual review. After a draft timeout, retry reconciles the recorded attempt against Gmail before taking further action.
 
 Run the matching, Phase 3 preparation, and Phase 4 mocked Gmail/recovery checks from the repository root with:
 

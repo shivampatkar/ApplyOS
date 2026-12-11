@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { db } from "./db.ts";
 import {
@@ -7,9 +7,9 @@ import {
   type TokenRefreshFn,
 } from "./gmailAuth.ts";
 import {
-  collectAttachments,
+  attachmentHash,
+  matchesRecipient,
   createFetchGmailTransport,
-  decodeBase64Url,
   extractPlainTextFromPart,
   getHeaderValue,
   GmailApiError,
@@ -213,7 +213,7 @@ export async function recomputeOpportunityFromEvents(
   );
   const sentDraft = opp.drafts.find((d) => d.status === "sent");
 
-  if (hasHumanReply && opp.status !== "Replied") {
+  if (hasHumanReply && opp.status === "Applied") {
     await tx.opportunity.update({
       where: { id: opp.id },
       data: {
@@ -240,14 +240,29 @@ export async function recomputeOpportunityFromEvents(
   }
 }
 
-export async function reconcileGmailAccount(params: {
+type SyncOptions = {
   accountId: string;
   forceFullResync?: boolean;
   respectBackoff?: boolean;
   transport?: GmailTransport;
   refreshFn?: TokenRefreshFn;
   clientLoader?: () => Promise<OAuthClientConfig | null>;
-}) {
+};
+
+const syncState = globalThis as typeof globalThis & {
+  gmailSyncs?: Map<string, ReturnType<typeof runSync>>;
+};
+const inFlight = syncState.gmailSyncs ??= new Map();
+
+export function reconcileGmailAccount(params: SyncOptions) {
+  const running = inFlight.get(params.accountId);
+  if (running) return running;
+  const task = runSync(params).finally(() => inFlight.delete(params.accountId));
+  inFlight.set(params.accountId, task);
+  return task;
+}
+
+async function runSync(params: SyncOptions) {
   const transport = params.transport ?? createFetchGmailTransport();
   const account = await db.gmailAccount.findUnique({
     where: { id: params.accountId },
@@ -339,26 +354,32 @@ export async function reconcileGmailAccount(params: {
     if (usedFullResync) {
       const drafts = await db.gmailDraft.findMany({
         where: { accountId: account.id },
-        select: { recipient: true, gmailThreadId: true, rfcMessageId: true },
+        select: { recipient: true, createdAt: true, gmailThreadId: true },
+        orderBy: { createdAt: "asc" },
       });
-      const sentList = await transport.listMessages(accessToken, "in:sent", 30);
-      for (const m of sentList.messages || []) messageIds.add(m.id);
-
-      const inboxList = await transport.listMessages(
-        accessToken,
-        "in:inbox OR from:mailer-daemon OR from:postmaster",
-        30,
-      );
-      for (const m of inboxList.messages || []) messageIds.add(m.id);
-
-      const recipients = [...new Set(drafts.map((d) => d.recipient).filter(Boolean))].slice(0, 15);
-      for (const recipient of recipients) {
-        const rel = await transport.listMessages(
-          accessToken,
-          `to:${recipient} OR from:${recipient}`,
-          10,
-        );
-        for (const m of rel.messages || []) messageIds.add(m.id);
+      if (drafts.length) {
+        // Recover every tracked thread, including archived replies from a
+        // different sender. Also find sends whose thread changed and bounces.
+        const after = Math.floor(drafts[0].createdAt.getTime() / 1000) - 60;
+        const threads = new Set(drafts.map(d => d.gmailThreadId).filter(Boolean));
+        for (const threadId of threads) {
+          try {
+            const thread = await transport.getThread(accessToken, threadId);
+            for (const message of thread.messages ?? []) messageIds.add(message.id);
+          } catch (error) {
+            if (!(error instanceof GmailApiError && error.status === 404)) throw error;
+          }
+        }
+        const queries = new Set(["in:sent", "in:anywhere {from:mailer-daemon from:postmaster}"]);
+        for (const draft of drafts) queries.add("in:anywhere from:" + draft.recipient);
+        for (const query of queries) {
+          let pageToken: string | undefined;
+          do {
+            const page = await transport.listMessages(accessToken, query + " after:" + after, 500, pageToken);
+            for (const message of page.messages ?? []) messageIds.add(message.id);
+            pageToken = page.nextPageToken;
+          } while (pageToken);
+        }
       }
     }
 
@@ -413,93 +434,59 @@ export async function reconcileGmailAccount(params: {
           orderBy: { createdAt: "desc" },
         });
 
-        let matchedDraft = candidateDrafts.find(
-          (d) =>
-            (keyHeader && d.id === keyHeader) ||
-            (msgIdHeader && msgIdHeader.includes(d.rfcMessageId)),
+        const exact = candidateDrafts.filter(d =>
+          (keyHeader && d.id === keyHeader) ||
+          (d.rfcMessageId && msgIdHeader.replace(/[<>]/g, "") === d.rfcMessageId),
         );
-        let uncertain = false;
+        const byThread = candidateDrafts.filter(d =>
+          d.gmailThreadId && d.gmailThreadId === msg.threadId,
+        );
+        const strong = exact.length ? exact : byThread;
+        const candidates = strong.length ? strong : candidateDrafts.filter(d =>
+          matchesRecipient(msg, d.recipient) &&
+          normalizeSubject(d.subjectSnapshot) === normalizeSubject(parsed.subject) &&
+          internalDate.getTime() >= d.createdAt.getTime() - 60_000,
+        );
+        if (!candidates.length) continue;
+        const matchedDraft = candidates[0];
+        const attachmentSha256 = await attachmentHash(msg, transport, accessToken).catch(error => {
+          if (error instanceof GmailApiError && error.status === 404) return "";
+          throw error;
+        });
+        const attachmentChanged = !attachmentSha256 ||
+          attachmentSha256 !== matchedDraft.attachmentSha256;
+        const uncertain = strong.length !== 1 ||
+          !msg.labelIds?.includes("SENT") ||
+          !matchesRecipient(msg, matchedDraft.recipient) ||
+          attachmentChanged ||
+          parsed.subject.trim() !== matchedDraft.subjectSnapshot.trim() ||
+          internalDate.getTime() < matchedDraft.createdAt.getTime() - 60_000;
 
-        if (!matchedDraft) {
-          matchedDraft = candidateDrafts.find(
-            (d) =>
-              d.gmailThreadId &&
-              msg.threadId === d.gmailThreadId &&
-              parsed.toAddress.includes(d.recipient.toLowerCase()),
-          );
-        }
-        if (!matchedDraft) {
-          const normSubj = normalizeSubject(parsed.subject);
-          const heuristicMatches = candidateDrafts.filter(
-            (d) =>
-              parsed.toAddress.includes(d.recipient.toLowerCase()) &&
-              normalizeSubject(d.subjectSnapshot) === normSubj &&
-              internalDate.getTime() >= d.createdAt.getTime() - 60_000,
-          );
-          if (heuristicMatches.length === 1) {
-            matchedDraft = heuristicMatches[0];
-            uncertain = true;
-          } else if (heuristicMatches.length > 1) {
-            matchedDraft = heuristicMatches[0];
-            uncertain = true;
-          }
-        }
-
-        if (!matchedDraft) {
-          // Record unrelated outgoing mail idempotently so we don't rescan it
-          await db.gmailThreadEvent
-            .create({
+        if (uncertain) {
+          // Keep the original thread and revision unbound until manual review.
+          await db.$transaction(async tx => {
+            await tx.gmailThreadEvent.create({
               data: {
-                id: randomUUID(),
-                accountId: account.id,
-                gmailMessageId: msg.id,
-                gmailThreadId: msg.threadId,
-                direction: "outgoing",
-                fromAddress: parsed.fromAddress,
-                toAddress: parsed.toAddress,
-                subject: parsed.subject.slice(0, 300),
-                snippet: (msg.snippet || "").slice(0, 400),
-                classification: "self_outgoing",
-                internalDate,
+                id: randomUUID(), accountId: account.id, gmailMessageId: msg.id,
+                gmailThreadId: msg.threadId, direction: "outgoing",
+                opportunityId: candidates.length === 1 ? matchedDraft.opportunityId : null,
+                draftId: candidates.length === 1 ? matchedDraft.id : null,
+                classification: "sent_uncertain", uncertain: true, internalDate,
+                fromAddress: "", toAddress: "", subject: "", snippet: "",
+                attachmentSha256, attachmentChanged,
               },
-            })
-            .catch(() => {});
+            });
+            for (const draft of candidates) {
+              await tx.gmailDraft.update({
+                where: { id: draft.id },
+                data: { status: "needs_review", sentUncertain: true,
+                  lastError: "Check the recipient, subject and PDF in Gmail. Mark applied manually only if this opening was submitted." },
+              });
+              await tx.event.create({data:{opportunityId:draft.opportunityId, label:"Possible Gmail submission needs review"}});
+            }
+          });
+          processedMessages++;
           continue;
-        }
-
-        let attachmentSha256 = "";
-        let attachmentChanged = false;
-        const pdfAtts = collectAttachments(msg.payload).filter((a) =>
-          a.mimeType.includes("pdf") || a.filename.toLowerCase().endsWith(".pdf"),
-        );
-        if (matchedDraft.attachmentSha256) {
-          if (pdfAtts.length === 0) {
-            attachmentChanged = true;
-            uncertain = true;
-          } else {
-            const firstPdf = pdfAtts[0];
-            let attBytes: Buffer | null = null;
-            if (firstPdf.data) {
-              attBytes = decodeBase64Url(firstPdf.data);
-            } else if (firstPdf.attachmentId) {
-              attBytes = await transport
-                .getAttachment(accessToken, msg.id, firstPdf.attachmentId)
-                .catch(() => null);
-            }
-            if (attBytes && attBytes.length > 0) {
-              attachmentSha256 = createHash("sha256").update(attBytes).digest("hex");
-              if (attachmentSha256 !== matchedDraft.attachmentSha256) {
-                attachmentChanged = true;
-                uncertain = true;
-              }
-            }
-          }
-        }
-        if (
-          normalizeSubject(parsed.subject) !==
-          normalizeSubject(matchedDraft.subjectSnapshot)
-        ) {
-          uncertain = true;
         }
 
         await db.$transaction(async (tx) => {
@@ -516,7 +503,7 @@ export async function reconcileGmailAccount(params: {
               toAddress: parsed.toAddress,
               subject: parsed.subject.slice(0, 300),
               snippet: (msg.snippet || "").slice(0, 400),
-              classification: uncertain ? "sent_uncertain" : "sent_confirmed",
+              classification: "sent_confirmed",
               uncertain,
               attachmentSha256,
               attachmentChanged,
@@ -557,9 +544,7 @@ export async function reconcileGmailAccount(params: {
                 version: { increment: 1 },
                 events: {
                   create: {
-                    label: uncertain
-                      ? "Confirmed sent in Gmail (needs review)"
-                      : "Confirmed sent in Gmail",
+                    label: "Confirmed sent in Gmail",
                   },
                 },
               },
@@ -592,38 +577,20 @@ export async function reconcileGmailAccount(params: {
       if (!opportunityId && parsed.classification === "bounce") {
         // Bounces often start a new thread from mailer-daemon referencing recipient email in body
         const allSentDrafts = await db.gmailDraft.findMany({
-          where: { accountId: account.id, status: { in: ["sent", "drafted"] } },
+          where: { accountId: account.id, status: "sent" },
           orderBy: { createdAt: "desc" },
         });
-        const bounceMatch = allSentDrafts.find((d) =>
+        const bounceMatches = allSentDrafts.filter((d) =>
           parsed.bodyText.toLowerCase().includes(d.recipient.toLowerCase()),
         );
-        if (bounceMatch) {
+        if (bounceMatches.length === 1) {
+          const bounceMatch = bounceMatches[0];
           linkedDraft = bounceMatch;
           opportunityId = bounceMatch.opportunityId;
         }
       }
 
-      if (!opportunityId) {
-        await db.gmailThreadEvent
-          .create({
-            data: {
-              id: randomUUID(),
-              accountId: account.id,
-              gmailMessageId: msg.id,
-              gmailThreadId: msg.threadId,
-              direction: "incoming",
-              fromAddress: parsed.fromAddress,
-              toAddress: parsed.toAddress,
-              subject: parsed.subject.slice(0, 300),
-              snippet: (msg.snippet || "").slice(0, 400),
-              classification: "unmatched",
-              internalDate,
-            },
-          })
-          .catch(() => {});
-        continue;
-      }
+      if (!opportunityId || linkedDraft?.sentUncertain || linkedDraft?.status !== "sent") continue;
 
       await db.$transaction(async (tx) => {
         await tx.gmailThreadEvent.create({
@@ -711,7 +678,7 @@ export async function reconcileGmailAccount(params: {
     }
 
     await db.gmailAccount.update({
-      where: { id: account.id },
+      where: { id: account.id, status: "connected" },
       data: {
         historyId: profile.historyId || account.historyId,
         lastSyncedAt: new Date(),
@@ -740,8 +707,8 @@ export async function reconcileGmailAccount(params: {
     const msg =
       err instanceof Error ? err.message : "Gmail sync failed. Check network and retry.";
 
-    await db.gmailAccount.update({
-      where: { id: account.id },
+    await db.gmailAccount.updateMany({
+      where: { id: account.id, status: "connected" },
       data: {
         status: isAuthError && err.status === 401 ? "needs_reconnect" : account.status,
         trackingScopeGranted:

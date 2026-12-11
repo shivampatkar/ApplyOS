@@ -1,6 +1,20 @@
 import { apiError, checkOrigin, db, isUuid } from "../../../lib/db";
 import { reconcileGmailAccount } from "../../../lib/gmailSync";
 
+export async function PATCH(request: Request) {
+  const badOrigin = checkOrigin(request);
+  if (badOrigin) return badOrigin;
+  const body = await request.json().catch(() => null);
+  if (!isUuid(body?.accountId) || typeof body.autoSync !== "boolean")
+    return apiError("Choose an account and a sync preference.");
+  const result = await db.gmailAccount.updateMany({
+    where: { id: body.accountId, status: "connected", trackingScopeGranted: true },
+    data: { autoSync: body.autoSync },
+  });
+  if (!result.count) return apiError("Reconnect Gmail with tracking access first.", 409);
+  return Response.json({autoSync: body.autoSync});
+}
+
 export async function POST(request: Request) {
   const badOrigin = checkOrigin(request);
   if (badOrigin) return badOrigin;

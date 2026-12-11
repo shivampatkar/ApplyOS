@@ -119,7 +119,8 @@ export async function GET(request: Request) {
         status: "connected",
         draftScopeGranted,
         trackingScopeGranted,
-        historyId: profile.historyId || undefined,
+        // Resume from the last durable cursor, including time spent disconnected.
+        autoSync: false,
         lastSyncError: "",
         syncFailureCount: 0,
         nextRetryAt: null,

@@ -1,0 +1,1 @@
+ALTER TABLE "GmailAccount" ADD COLUMN "autoSync" BOOLEAN NOT NULL DEFAULT false;

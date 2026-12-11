@@ -98,20 +98,13 @@ aside {
   padding: 26px 12px 40px;
   font-size: 24px;
 }
-.brand span {
-  display: grid;
-  place-items: center;
-  background: var(--action);
-  border-radius: 11px;
-  width: 34px;
-  height: 34px;
-  transform: rotate(-7deg);
-  color: white;
-}
-.brand svg {
-  width: 23px;
-  height: 23px;
-  stroke-width: 2.5;
+.brand img {
+  width: 158px;
+  height: auto;
+  padding: 6px 10px;
+  margin-left: -9px;
+  border-radius: 14px;
+  background: light-dark(transparent, #eef3ff);
 }
 nav button,
 .bottom button {
@@ -624,7 +617,7 @@ body:has(dialog[open]) {
   font-size: 24px;
 }
 .panel .brand {
-  display: none;
+  padding: 0 8px 20px;
 }
 .panel button[aria-label="Close"] {
   min-width: 40px;

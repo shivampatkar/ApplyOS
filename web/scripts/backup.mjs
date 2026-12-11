@@ -56,6 +56,7 @@ export async function backupWorkspace(options = {}) {
   const manifest = {
     createdAt: new Date().toISOString(),
     database: "applyos.db",
+    databaseSha256: createHash("sha256").update(await fsp.readFile(backupDbPath)).digest("hex"),
     pdfCount: Object.keys(pdfHashes).length,
     pdfHashes,
     credentialsExcluded: true,

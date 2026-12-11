@@ -30,30 +30,63 @@ export async function restoreWorkspace(options = {}) {
     options.uploadsDir || path.join(WEB_ROOT, "uploads", "resumes"),
   );
 
-  await fsp.mkdir(path.dirname(targetDbPath), { recursive: true });
-  await fsp.mkdir(targetUploadsDir, { recursive: true });
-
-  await fsp.copyFile(backupDbPath, targetDbPath);
-
-  const sourceResumesDir = path.join(sourceDir, "resumes");
-  if (fs.existsSync(sourceResumesDir)) {
-    for (const file of await fsp.readdir(sourceResumesDir)) {
-      if (!file.endsWith(".pdf")) continue;
-      const bytes = await fsp.readFile(path.join(sourceResumesDir, file));
-      const actualSha = createHash("sha256").update(bytes).digest("hex");
-      const expectedSha = manifest.pdfHashes?.[file];
-      if (expectedSha && actualSha !== expectedSha) {
-        throw new Error(`Backup integrity check failed for ${file}`);
-      }
-      await fsp.writeFile(path.join(targetUploadsDir, file), bytes);
+  if (!manifest.pdfHashes || manifest.pdfCount !== Object.keys(manifest.pdfHashes).length)
+    throw new Error("Invalid backup manifest.");
+  const parent = path.dirname(targetDbPath);
+  await fsp.mkdir(parent, { recursive: true });
+  const stage = await fsp.mkdtemp(path.join(parent, ".applyos-restore-"));
+  const stagedDb = path.join(stage, "applyos.db");
+  const stagedPdfs = path.join(stage, "resumes");
+  const added = [];
+  try {
+    await fsp.copyFile(backupDbPath, stagedDb);
+    if (manifest.databaseSha256 && await hashFile(stagedDb) !== manifest.databaseSha256)
+      throw new Error("Backup database hash mismatch.");
+    await fsp.mkdir(stagedPdfs);
+    for (const [file, digest] of Object.entries(manifest.pdfHashes)) {
+      if (!/^[a-zA-Z0-9_-]+\.pdf$/.test(file)) throw new Error("Invalid backup filename.");
+      const staged = path.join(stagedPdfs, file);
+      await fsp.copyFile(path.join(sourceDir, "resumes", file), staged);
+      if (await hashFile(staged) !== digest) throw new Error("Backup integrity check failed for " + file);
     }
-  }
+    const checkedRevisions = verifySnapshot(stagedDb, stagedPdfs);
+    if (["-wal","-shm","-journal"].some(suffix => fs.existsSync(targetDbPath + suffix)))
+      throw new Error("Stop ApplyOS and close the SQLite database before restoring.");
 
+    // PDFs are immutable. Only install missing files, then atomically swap
+    // the database on its own filesystem as the final commit point.
+    await fsp.mkdir(targetUploadsDir, { recursive: true });
+    for (const [file, digest] of Object.entries(manifest.pdfHashes)) {
+      const target = path.join(targetUploadsDir, file);
+      if (fs.existsSync(target)) {
+        if (await hashFile(target) !== digest) throw new Error("Existing PDF conflicts with backup: " + file);
+        continue;
+      }
+      await fsp.copyFile(path.join(stagedPdfs,file), target, fs.constants.COPYFILE_EXCL);
+      added.push(target);
+    }
+    await fsp.rename(stagedDb, targetDbPath);
+    return { restoredDb: targetDbPath, restoredUploads: targetUploadsDir, checkedRevisions };
+  } catch (error) {
+    await Promise.allSettled(added.map(file => fsp.unlink(file)));
+    throw error;
+  } finally {
+    await fsp.rm(stage, {recursive:true, force:true});
+  }
+}
+
+async function hashFile(file) {
+  return createHash("sha256").update(await fsp.readFile(file)).digest("hex");
+}
+
+function verifySnapshot(stagedDb, stagedPdfs) {
   // Verify revision links and PDF hashes in the restored SQLite database
-  const db = new DatabaseSync(targetDbPath);
+  const db = new DatabaseSync(stagedDb, { readOnly: true });
   const issues = [];
   let checkedRevisions = 0;
   try {
+    if (db.prepare("PRAGMA integrity_check").get().integrity_check !== "ok" ||
+        db.prepare("PRAGMA foreign_key_check").get()) throw new Error("Backup database failed integrity checks.");
     const revisions = db
       .prepare(
         `SELECT id, pdfFileKey, pdfSha256 FROM "PreparationRevision" WHERE pdfFileKey != ''`,
@@ -61,7 +94,8 @@ export async function restoreWorkspace(options = {}) {
       .all();
     for (const rev of revisions) {
       checkedRevisions++;
-      const pdfPath = path.join(targetUploadsDir, `${rev.pdfFileKey}.pdf`);
+      if (!/^[a-zA-Z0-9_-]+$/.test(rev.pdfFileKey)) throw new Error("Invalid PDF key.");
+      const pdfPath = path.join(stagedPdfs, `${rev.pdfFileKey}.pdf`);
       if (!fs.existsSync(pdfPath)) {
         issues.push(`Missing PDF for revision ${rev.id}: ${rev.pdfFileKey}.pdf`);
         continue;
@@ -76,7 +110,7 @@ export async function restoreWorkspace(options = {}) {
 
     const boundOrphans = db
       .prepare(
-        `SELECT o.id FROM "Opportunity" o WHERE o.appliedRevisionId IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "PreparationRevision" r WHERE r.id = o.appliedRevisionId)`,
+        `SELECT o.id FROM "Opportunity" o WHERE o.appliedRevisionId IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "PreparationRevision" r WHERE r.id = o.appliedRevisionId AND r.opportunityId = o.id)`,
       )
       .all();
     for (const row of boundOrphans) {
@@ -90,11 +124,7 @@ export async function restoreWorkspace(options = {}) {
     throw new Error(`Restore verification failed: ${issues.join("; ")}`);
   }
 
-  return {
-    restoredDb: targetDbPath,
-    restoredUploads: targetUploadsDir,
-    checkedRevisions,
-  };
+  return checkedRevisions;
 }
 
 if (
